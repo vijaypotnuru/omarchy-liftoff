@@ -3,7 +3,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 const load = (f, names) => new Function(readFileSync(new URL(`../lib/${f}`, import.meta.url), "utf8").replace(".pragma library", "") + `;return {${names}}`)()
 const M = load("Motion.js", "spring,rubber,unrubber,releaseOpens,landing,stop,TRAVEL")
-const L = load("Layout.js", "compute,names,nearest,nest,without,insert,grid,stops")
+const L = load("Layout.js", "compute,names,nearest,nest,without,insert,grid,stops,row,small,DOWN,FOOT")
 const area = { x: 0, y: 35, w: 1600, h: 1005 }
 const win = (id, ws, x, w) => ({ id, ws, x, y: 12, w, h: 981 })
 const wins = [win("a", 1, 12, 781), win("b", 1, 807, 781), win("c", 2, 12, 1576), win("d", 5, 12, 781), win("e", 5, 807, 781), win("f", 6, 12, 1576)]
@@ -141,4 +141,51 @@ test("sideways: let go, it stops at a column; thrown, at the next one", () => {
   assert.equal(M.stop(s, 150, 0, 0.12), 0); assert.equal(M.stop(s, 250, 0, 0.12), 400)
   assert.equal(M.stop(s, 20, 500, 0.12), 400); assert.equal(M.stop(s, 790, -500, 0.12), 400); assert.equal(M.stop(s, 400, 400, 0), 800)
   assert.equal(M.stop(s, 100, 6000, 0.12), 800, "a hard one goes further"); assert.equal(M.stop(s, 1230, 900, 0.12), 1200); assert.equal(M.stop(s, -30, -900, 0.12), 0)
+})
+
+// Minimized windows are on no workspace: they stand in a row along the bottom.
+const down = (n, w = 1100, h = 734) => many(n).map(i => ({ id: `m${i}`, ws: L.DOWN, x: 364, y: 173, w, h }))
+const screens = [area, { x: 0, y: 26, w: 1920, h: 1054 }, { x: 0, y: 26, w: 3440, h: 1414 }, { x: 0, y: 26, w: 1080, h: 1894 }, { x: 0, y: 26, w: 1280, h: 694 }]
+const right = r => r.x + r.nw * r.k, foot = r => r.y + r.nh * r.k
+for (const view of ["grid", "strip", "spread"]) {
+  test(`${view}: minimized windows have a row of their own, clear of everything else`, () => {
+    for (const f of screens) for (const n of [1, 3, 6, 10]) for (const count of [1, 4, 25]) {
+      const low = down(count), ids = many(n), one = { id: "a", ws: 1, x: 12, y: 12, w: f.w - 24, h: f.h - 24 }, says = `${f.w}x${f.h}, ${n} workspaces, ${count} minimized`
+      const o = L.compute({ view, p: 1, cur: 1, look: 1, area: f, ids, wins: [one, ...low], pan: 0 }), tiles = low.map(w => o["w" + w.id])
+      assert.equal(o.row.o, 1, says)
+      assert.ok(o.row.x >= f.x && right(o.row) <= f.x + f.w && foot(o.row) <= f.y + f.h - L.FOOT, `on the screen, above the search line: ${says}`)
+      for (const t of tiles) assert.ok(t.o === 1 && t.k > 0 && t.x >= o.row.x && t.y >= o.row.y && right(t) <= right(o.row) + .01 && foot(t) <= foot(o.row) + .01, `inside the row: ${says}`)
+      tiles.slice(1).forEach((t, i) => assert.ok(t.x > right(tiles[i]), `side by side: ${says}`))
+      for (const r of [o.wa, o.plus, ...ids.map(i => o["p" + i])]) if (r.o) assert.ok(r.nh * r.k > 0 && foot(r) <= o.row.y - 26 + .01, `room for the label under the rest: ${says}`)
+    }
+  })
+  test(`${view}: on the desktop there is no row, and nothing else has moved for it`, () => {
+    const low = down(3), o = at(view, 0, 5, { wins: [...wins, ...low] })
+    for (const k of ["row", ...low.map(w => "w" + w.id)]) assert.equal(o[k].o, 0, k)
+    for (const w of wins.filter(w => w.ws === 5)) { const r = o["w" + w.id]; near(r.x, w.x, "x"); near(r.y, 35 + w.y, "y"); near(r.k, 1, "k") }
+  })
+  test(`${view}: with nothing minimized there is no row`, () => {
+    for (const p of [0, .5, 1]) assert.equal(at(view, p).row.o, 0)
+  })
+}
+test("minimized: scrolling goes by the same grid as the drawing", () => {
+  for (const f of screens) for (const n of [2, 6, 9]) {
+    const all = down(2), G = L.grid(f, n, L.row(f, all).room), o = L.compute({ view: "grid", p: 1, cur: 1, look: 1, area: f, ids: many(n), wins: all, pan: 0 })
+    near(o.p1.x, G.x, "x"); near(o.p1.y, G.y, "y"); near(o.p1.k, G.s, "k")
+  }
+  assert.equal(L.row(area, wins).room, 0)
+  assert.deepEqual({ ...L.grid(area, 4, 0) }, { ...L.grid(area, 4) })
+})
+test("minimized: how large they are", () => {
+  const f = screens[1], k = (list, id) => L.compute({ view: "grid", p: 1, cur: 1, look: 1, area: f, ids: [1], wins: list, pan: 0 })["w" + id].k
+  near(k(down(3), "m1"), L.small(f, { w: 1100, h: 734 }), "as large as one alone while there is room")
+  assert.ok(k(down(25), "m1") < k(down(3), "m1"), "many get smaller")
+  assert.equal(k(down(1, 40, 30), "m1"), 1, "a tiny one is never blown up")
+  assert.ok(3000 * k(down(1, 3000, 200), "m1") < f.w * 0.12, "a wide one does not take the row")
+  assert.equal(L.row(f, down(1)).room, L.row(f, down(25)).room, "one more moves nothing but the row")
+})
+test("minimized: the arrow keys reach the row, and go along it", () => {
+  const low = down(3), o = at("grid", 1, 5, { wins: [...wins, ...low] }), r = Object.fromEntries([...wins, ...low].map(w => [w.id, o["w" + w.id]]))
+  assert.equal(L.nearest(r, "m1", 1, 0), "m2"); assert.equal(L.nearest(r, "m3", 1, 0), null)
+  assert.ok(["m1", "m2", "m3"].includes(L.nearest(r, "d", 0, 1))); assert.ok(!L.nearest(r, "m2", 0, -1).startsWith("m"))
 })

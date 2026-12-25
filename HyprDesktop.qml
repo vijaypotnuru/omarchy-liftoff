@@ -3,6 +3,7 @@ import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
+import "lib/Layout.js" as Layout
 
 // Everything Liftoff knows about, and does to, the real desktop.
 Item {
@@ -21,10 +22,21 @@ Item {
   signal moveKey(int slot) // a key that moves a window to that one of the ten
   signal went(int n) // another workspace is in front now
   signal rested() // something about the windows changed a moment ago
+  // Alt + Tab, from native/liftoff.lua: the window it has come to, "go" once Alt is let
+  // go, or "tap" when it went somewhere without the overview.
+  signal tabbed(string what)
 
   // Something fullscreen gets the screen to itself while the overview is closed.
+  // Something maximized does not: the bar is still there. Hyprland says both are
+  // fullscreen, and tells them apart by number: 1 is maximized, 2 and 3 are not.
   readonly property bool fullscreen: covered(Hyprland.focusedMonitor)
-  function covered(m) { return !!m && !!m.activeWorkspace && m.activeWorkspace.hasFullscreen }
+  function covered(m) {
+    var ws = m ? m.activeWorkspace : null
+    return !!ws && ws.hasFullscreen && root.windows().some(function(t) {
+      var o = t.lastIpcObject
+      return !!o && !!o.workspace && o.workspace.id === ws.id && o.fullscreen > 1
+    })
+  }
 
   // A live picture of one window, at whatever size it is given.
   readonly property Component picture: Component {
@@ -102,7 +114,8 @@ Item {
 
   // The focused monitor's workspaces and windows. Window rects are relative to
   // the area left over by the bar; hidden group tabs and special workspaces
-  // (the Quake console, the scratchpad) are left out.
+  // (the Quake console, the scratchpad) are left out. Minimized windows come last,
+  // whichever monitor they were on: this is the one they would come back to.
   function snapshot() {
     var m = Hyprland.focusedMonitor
     if (!m || !m.activeWorkspace || !(m.scale > 0)) return null
@@ -110,20 +123,21 @@ Item {
     var w = (turned ? m.height : m.width) / m.scale, h = (turned ? m.width : m.height) / m.scale
     var r = !covered(m) && ipc.reserved || [0, 0, 0, 0] // fullscreen, there is no bar to leave alone
     var area = { x: r[0], y: r[1], w: w - r[0] - r[2], h: h - r[1] - r[3] }
-    var cur = m.activeWorkspace.id, wins = [], ids = [cur], all = root.windows()
+    var cur = m.activeWorkspace.id, wins = [], low = [], ids = [cur], all = root.windows()
     for (var i = 0; i < all.length; i++) {
-      var t = all[i], o = t.lastIpcObject, ws = o && o.workspace
-      if (!o || !o.size || !ws || !(ws.id > 0) || o.monitor !== m.id) continue
+      var t = all[i], o = t.lastIpcObject, ws = o && o.workspace, down = !!ws && ws.name === tray
+      if (!o || !o.size || !ws || !(down || (ws.id > 0 && o.monitor === m.id))) continue
       if (o.hidden || o.mapped === false || !(o.size[0] > 0) || !(o.size[1] > 0)) continue
-      if (ids.indexOf(ws.id) === -1) ids.push(ws.id)
-      wins.push({
-        id: String(t.address), ws: ws.id, title: String(t.title || ""), cls: String(o.class || o.initialClass || ""),
+      if (!down && ids.indexOf(ws.id) === -1) ids.push(ws.id)
+      var list = down ? low : wins
+      list.push({
+        id: String(t.address), ws: down ? Layout.DOWN : ws.id, title: String(t.title || ""), cls: String(o.class || o.initialClass || ""),
         x: o.at[0] - m.x - area.x, y: o.at[1] - m.y - area.y, w: o.size[0], h: o.size[1],
         floating: o.floating === true, full: o.fullscreen > 0, order: o.focusHistoryID === undefined ? 999 : o.focusHistoryID
       })
     }
     ids.sort(function(a, b) { return a - b })
-    return { monitor: m.name, at: { x: m.x, y: m.y }, w: w, h: h, area: area, cur: cur, ids: ids, wins: wins }
+    return { monitor: m.name, at: { x: m.x, y: m.y }, w: w, h: h, area: area, cur: cur, ids: ids, wins: wins.concat(low) }
   }
 
   // Omarchy gives each monitor its own ten workspaces: stay inside them.
@@ -143,19 +157,29 @@ Item {
     Hyprland.dispatch("function() local p, w, a = hl.plugin and hl.plugin.liftoff, hl.get_active_window(), hl.get_active_workspace() "
       + "if p and p.no_focus and w and w.workspace and a and w.workspace.id > 0 and w.workspace.id ~= a.id then p.no_focus() end end")
   }
-  // Going somewhere here must not take the pointer along: it stays where it is.
-  function still(what) {
+  // Going somewhere here must not take the pointer along: it stays where it is. Only
+  // Alt + Tab does what it does anywhere else, which is up to Hyprland's own settings.
+  function still(what, along) {
+    var all = what.map(function(w) { return "hl.dispatch(" + w + ") " }).join("")
+    if (along) { Hyprland.dispatch("function() " + all + "end"); return }
     Hyprland.dispatch("function() local at, no, ws = hl.get_cursor_pos(), hl.get_config(\"cursor.no_warps\"), hl.get_config(\"cursor.warp_on_change_workspace\") "
       + "local mr = hl.get_config(\"input.mouse_refocus\") hl.config({ input = { mouse_refocus = false }, cursor = { no_warps = true, warp_on_change_workspace = 0 } }) "
-      + "pcall(function() " + what.map(function(w) { return "hl.dispatch(" + w + ") " }).join("") + "end) "
+      + "pcall(function() " + all + "end) "
       + "hl.config({ input = { mouse_refocus = mr }, cursor = { no_warps = no, warp_on_change_workspace = ws } }) "
       + "local now = hl.get_cursor_pos() if at and now and (math.abs(at.x - now.x) > 1 or math.abs(at.y - now.y) > 1) then hl.dispatch(hl.dsp.cursor.move({ x = at.x, y = at.y })) end end")
   }
-  function focusWindow(id) {
+  function focusWindow(id, along) {
     var t = target(id)
     if (!t) return
     // Focus last: raising a window focuses whatever is under the pointer.
-    still(["hl.dsp.window.alter_zorder({ mode = \"top\", " + t + " })", "hl.dsp.focus({ " + t + " })"])
+    still(["hl.dsp.window.alter_zorder({ mode = \"top\", " + t + " })", "hl.dsp.focus({ " + t + " })"], along)
+  }
+  // Alt + Tab: native/liftoff.lua keeps count. It has to know that the overview has come
+  // when called, and where the arrow keys went.
+  function tabHere() { tellTab("here", "") }
+  function tabFrom(id) { if (target(id)) tellTab("at", "\"0x" + plain(id) + "\"") }
+  function tellTab(what, arg) {
+    Hyprland.dispatch("function() local l = package.loaded.liftoff if type(l) == \"table\" and l." + what + " then l." + what + "(" + arg + ") end end")
   }
   function focusWorkspace(n) {
     if (n > 0) still(["hl.dsp.focus({ workspace = \"" + Math.round(n) + "\" })"])
@@ -172,6 +196,27 @@ Item {
       + "if off then hl.config({ dwindle = { use_active_for_splits = true } }) end "
       + "if p and p.place then pcall(p.place, \"" + plain(id) + "\", \"" + plain(spot.onto) + "\", \"" + spot.side + "\") end "
       + "if off then hl.config({ dwindle = { use_active_for_splits = false } }) end end")
+  }
+  // Omarchy keeps minimized windows on a special workspace, each tagged with the one it
+  // came from. Its dock and bar go by both, so this leaves them as its own command does.
+  // That command also goes to the window's workspace, which is not always this one.
+  readonly property string tray: "special:minimized"
+  function minimizeWindow(id) {
+    if (!target(id)) return
+    Hyprland.dispatch("function() local w = hl.get_window(\"address:0x" + plain(id) + "\") "
+      + "local from = w and w.workspace and math.tointeger(tonumber(w.workspace.id)) if not from or from < 1 then return end "
+      + "for _, tag in ipairs(w.tags or {}) do if tag:find(\"^omarchy%-minimized%-from%-\") then hl.dispatch(hl.dsp.window.tag({ tag = \"-\" .. tag, window = w })) end end "
+      + "hl.dispatch(hl.dsp.window.tag({ tag = \"+omarchy-minimized-from-\" .. from, window = w })) "
+      + "hl.dispatch(hl.dsp.window.move({ workspace = \"" + tray + "\", follow = false, window = w })) end")
+  }
+  // It is simply there again, as from the dock: the overview has shown it coming.
+  function restoreWindow(id, n, along) {
+    var t = target(id), animate = function(no) { return "hl.dsp.window.set_prop({ prop = \"no_anim\", value = \"" + no + "\", " + t + " })" }
+    if (!t || !(n > 0)) return
+    still([animate("1"), "hl.dsp.window.move({ workspace = \"" + Math.round(n) + "\", follow = false, " + t + " })",
+      "hl.dsp.window.alter_zorder({ mode = \"top\", " + t + " })", "hl.dsp.focus({ " + t + " })"], along)
+    Hyprland.dispatch("function() hl.timer(function() if hl.get_window(\"address:0x" + plain(id) + "\") then hl.dispatch(" + animate("unset") + ") end end, "
+      + "{ type = \"oneshot\", timeout = 400 }) end")
   }
   // Which halves of a tile a window can be given: "any", only those across its
   // "long" side, or none, without the native plugin or in another layout.
@@ -275,6 +320,7 @@ Item {
       if (name === "liftoffclear") { root.closeKey(); return }
       if (name === "liftoffmove") { root.moveKey(Number(event.data) || 0); return }
       if (name === "liftoffgrab") { root.grab(String(event.data) === "1"); return }
+      if (name === "custom" && String(event.data).indexOf("liftofftab,") === 0) { root.tabbed(root.plain(String(event.data).slice(11))); return }
       if (/^(openwindow|closewindow|movewindowv2|changefloatingmode|fullscreen|workspacev2|focusedmonv2|changeworkspaceid|liftoffplaced|configreloaded)$/.test(name)) { refreshSoon.restart(); rest.restart() }
     }
   }

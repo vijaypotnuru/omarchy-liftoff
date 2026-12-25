@@ -4,6 +4,8 @@
   "find.go": "enter to go",
   "find.none": "no matching window",
   "workspace": "Workspace %1",
+  "minimized": "Minimized",
+  "minimized.drop": "Drop here to minimize",
   "prefs": "Preferences",
   "pref.view": "View",
   "pref.view.grid": "Grid",

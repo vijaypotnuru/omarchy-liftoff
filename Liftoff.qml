@@ -144,6 +144,7 @@ Item {
     function onCloseKey() { root.closeOne() }
     function onMoveKey(slot) { root.sendOne(slot) }
     function onFocused(id) { root.keep(id) }
+    function onTabbed(what) { root.tab(what) }
     function onGrab(down) { if (!down) root.lift(pointer.mouseX, pointer.mouseY); else if (pointer.containsMouse) root.press(pointer.mouseX, pointer.mouseY) }
     function onSwipe(kind, a, b) {
       if (kind === "begin") root.swipeBegin()
@@ -164,7 +165,7 @@ Item {
   property real notches: 0     // of a mouse wheel, until there is a whole one
   function panStop() { panVel = 0; panHeld = false; panGoal = null }
   readonly property bool wide: prefs.view === "grid" && snap !== null
-  function gridOf() { return Layout.grid(snap.area, ids.length) }
+  function gridOf() { return Layout.grid(snap.area, ids.length, Layout.row(snap.area, wins).room) }
   function middle(ws) {
     if (!snap) return 0
     var R = gridOf()
@@ -172,7 +173,7 @@ Item {
   }
   // Brings a workspace chosen with the keyboard into sight.
   function reveal(ws) {
-    if (!wide || !ws) return
+    if (!wide || ids.indexOf(ws) === -1) return
     var R = gridOf(), x = Layout.spot(R, Math.max(0, ids.indexOf(ws))).c * R.step
     if (x < pan || x + R.w > pan + R.view) { panStop(); rebase(function() { pan = Math.max(0, Math.min(R.max, x < pan ? x : x + R.w - R.view)) }) }
   }
@@ -296,7 +297,7 @@ Item {
   // Which workspace a held window is over, or else the gap it would open. Asked of
   // the layout before anything moved apart, or the answer would chase itself.
   function aimAt(x, y, own) {
-    var out = layout(p, []), R = slots(out), n = -1
+    var out = layout(p, on(Layout.DOWN)), R = slots(out), n = -1
     if (prefs.view === "strip") { var b = out["p" + look]; if (inside({ x: b.x, y: b.y - headH, w: b.nw * b.k, h: b.nh * b.k + headH }, x, y)) return { over: look } }
     var end = { over: -1, gap: { at: ids.length, by: ids.length - 1, after: true } }, q = out.plus
     if (q.o && inside({ x: q.x, y: q.y - headH, w: q.nw, h: q.nh + headH }, x, y)) return end
@@ -322,7 +323,7 @@ Item {
   // What dropping there would do. Nothing, for a window already alone right there.
   function roomFor(h, g) {
     var i = ids.indexOf(h.from)
-    if (h.from !== cur && on(h.from).length === 1 && (g.at === i || g.at === i + 1)) return null
+    if (i !== -1 && h.from !== cur && on(h.from).length === 1 && (g.at === i || g.at === i + 1)) return null
     var plan = Layout.insert(desktop.used().concat(ids), g.at ? ids[g.at - 1] : 0, g.at < ids.length ? ids[g.at] : Infinity, cur)
     return plan && plan.moves.every(function(m) { return ids.indexOf(m[0]) !== -1 }) ? plan : null
   }
@@ -517,6 +518,7 @@ Item {
   }
   function aim(to, speed, pace) {
     target = to
+    if (!to) tabbing = false
     // Letting go of a slow swipe settles gently; 2 is a brisk drag, 4 a flick, and a
     // key press (no speed at all) wants to be there.
     closeW = pace || 32
@@ -555,10 +557,10 @@ Item {
   property var going: null
   function send(to) {
     going = to
-    if (to.id) desktop.focusWindow(to.id)
+    if (to.id) desktop.focusWindow(to.id, to.along && !to.tries)
     else if (to.tries || to.ws !== snap.cur) desktop.focusWorkspace(to.ws)
     if (to.tries) return
-    landOn(to.id, to.ws)
+    landOn(to.id, to.ws, to.along)
     again.restart()
   }
   // Where windows went from here. If the one with the keyboard was among them, or
@@ -569,24 +571,28 @@ Item {
   // Without one, on an empty workspace, nothing may have the keyboard.
   property var chosen: null
   function keep(id) {
-    if (!chosen || !id || id === chosen.id.replace(/^0x/, "")) return
+    if (!chosen) return
+    // The overview letting go: for an instant nothing has the keyboard, then some window
+    // does. With the pointer gone along, that is all there is to get past.
+    if (!id) { chosen.free = true; return }
+    if (id === chosen.id.replace(/^0x/, "")) { if (chosen.along && chosen.free) chosen = null; return }
     if (target === 1 || swiping || Date.now() > chosen.until || chosen.tries++ > 5) { chosen = null; return }
     var c = chosen
     Qt.callLater(function() { if (chosen === c) { if (c.id) desktop.focusWindow(c.id); else desktop.dropFocus() } })
   }
-  function landOn(id, ws) { chosen = id || !on(ws).length ? { id: id, until: Date.now() + 700, tries: 0 } : null }
+  function landOn(id, ws, along) { chosen = id || !on(ws).length ? { id: id, until: Date.now() + 700, tries: 0, along: along } : null }
   function goAgain() {
     if (!going || target !== 0 || swiping || going.tries++ >= 4) return
     send(going)
     if (chosen && !chosen.id) desktop.dropFocus()
   }
   Timer { id: again; interval: 60; onTriggered: root.goAgain() }
-  function jump(ws, id) {
+  function jump(ws, id, along) {
     if (!snap || ids.indexOf(ws) === -1) return
     cancelDrag()
     // Switch underneath straight away, so the desktop is ready when we land.
-    send({ ws: ws, id: id || "", from: snap.cur, tries: 0 })
-    rebase(function() { cur = ws; look = ws; if (id) sel = id })
+    send({ ws: ws, id: id || "", from: snap.cur, tries: 0, along: along })
+    rebase(function() { cur = ws; look = ws; if (id) { sel = id; raise(id) } })
     query = ""; ring = false; prefsOpen = false
     land()
   }
@@ -608,7 +614,26 @@ Item {
     if (ids.indexOf(n) === -1 && Math.floor((n - 1) / 10) !== Math.floor((cur - 1) / 10)) { if (n < 9000) leave(); return } // on another monitor
     goTo(n)
   }
-  function pick(id) { var w = win(id); if (w) jump(w.ws, id) }
+  function pick(id, along) { var w = win(id); if (w && w.ws === Layout.DOWN) bringBack(w, along); else if (w) jump(w.ws, id, along) }
+  // It lands on top of the others there, as it will be on the desktop.
+  function raise(id, more) { snap = Object.assign({}, snap, { wins: wins.map(function(w) { return w.id === id ? Object.assign({}, w, { order: -1 }, more) : w }) }) }
+  // A minimized window comes back to the workspace you are on, as it does from the dock.
+  function bringBack(w, along) {
+    cancelDrag()
+    going = { ws: cur, id: w.id, from: snap.cur, tries: 0 }
+    landOn(w.id, cur, along)
+    desktop.restoreWindow(w.id, cur, along)
+    desktop.refresh()
+    again.restart()
+    rebase(function() { raise(w.id, { ws: cur }); look = cur; sel = w.id })
+    // Until Hyprland has it there too, what it says is about before.
+    var want = {}
+    want[w.id] = cur
+    swapped = want
+    swapGiveUp.restart()
+    query = ""; ring = false; prefsOpen = false
+    land()
+  }
   function fresh() {
     var plan = Layout.insert(desktop.used().concat(ids), ids[ids.length - 1], Infinity, cur)
     var n = plan && !plan.moves.length ? plan.at : desktop.freeWorkspace(cur)
@@ -622,6 +647,35 @@ Item {
     }, from)
     ring = false
     land()
+  }
+
+  // ---- Alt + Tab
+  // native/liftoff.lua watches the keys. It says which window is next, once Alt has been
+  // down for a moment, and when it is let go. The arrow keys can choose as well, but the
+  // pointer only by clicking: a nudge must not change where this ends.
+  property bool tabbing: false
+  function tab(what) {
+    if (what === "go") {
+      if (!tabbing) return
+      tabbing = false
+      if (held && held.moved) return
+      if (win(sel)) pick(sel, true); else jump(look)
+    }
+    else if (what === "tap") {
+      // Hyprland has switched by itself: Alt went up before this had come. So out of its
+      // way, and without going back to a window picked just before.
+      if (tabbing) aim(0)
+      chosen = null; going = null; again.stop()
+      if (shown && target === 0 && !swiping) { p = 0; vel = 0; tick.stop(); hide() }
+    }
+    else if (!swiping && !(held && held.moved)) {
+      if (target !== 1) open()
+      if (target !== 1) return
+      if (!tabbing) desktop.tabHere()
+      tabbing = true; query = ""; prefsOpen = false
+      var w = win(what)
+      if (w) turnTo(w)
+    }
   }
 
   Timer {
@@ -736,7 +790,8 @@ Item {
   }
   function preview(ws) { rebase(function() { look = ws }); sel = favourite(ws); ringOff = null; ringMoved() }
   function arrow(dx, dy) {
-    if (prefs.view === "strip" && dx) {
+    var at = ring ? win(sel) : null
+    if (prefs.view === "strip" && dx && !(at && at.ws === Layout.DOWN)) {
       var n = ids[ids.indexOf(look) + dx]
       if (n !== undefined) { preview(n); ring = true }
       return
@@ -753,8 +808,10 @@ Item {
     if (!text) return
     var w = win(sel)
     if (!(ring && w && hit(w))) { w = null; for (var i = 0; i < wins.length && !w; i++) if (hit(wins[i])) w = wins[i] }
-    if (!w) return
-    if (prefs.view === "strip" && look !== w.ws) preview(w.ws)
+    if (w) turnTo(w)
+  }
+  function turnTo(w) {
+    if (prefs.view === "strip" && look !== w.ws && w.ws !== Layout.DOWN) preview(w.ws)
     select(w.id)
     reveal(w.ws)
   }
@@ -762,7 +819,9 @@ Item {
     var k = event.key, text = event.text
     event.accepted = true
     if (k === Qt.Key_Meta || k === Qt.Key_Super_L || k === Qt.Key_Super_R) { superDown = true; return }
-    if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) { event.accepted = false; return }
+    var mods = event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)
+    var choosing = [Qt.Key_Escape, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down].indexOf(k) !== -1
+    if (mods && !(tabbing && mods === Qt.AltModifier && choosing)) { event.accepted = false; return }
     if (k === Qt.Key_Escape) {
       if (prefsOpen) prefsOpen = false
       else if (held && held.moved) cancelDrag()
@@ -785,17 +844,20 @@ Item {
     }
     else if (text.length === 1 && text.charCodeAt(0) >= 32 && text.charCodeAt(0) !== 127 && (query || text !== " ")) search(query + text.toLowerCase())
     else event.accepted = false
+    if (tabbing) desktop.tabFrom(sel)
   }
 
   // ---- pointer
   function inside(r, x, y) { return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h }
+  // Within a workspace floating windows are in front, then the most recently used. While
+  // Alt + Tab is on one, that is, whatever lies over it on the desktop.
+  function above(w) { return tabbing && w.id === sel ? 95 : (w.floating ? 50 : 0) + 40 - w.order / 25 }
   function windowAt(x, y) {
     var best = null
     wins.forEach(function(w) {
       var b = box("w" + w.id)
       if (b.o < 0.5 || !inside(b, x, y)) return
-      // Floating windows, then the most recently used, are on top.
-      if (!best || (w.floating && !best.floating) || (w.floating === best.floating && w.order < best.order)) best = w
+      if (!best || above(w) > above(best)) best = w
     })
     return best
   }
@@ -977,7 +1039,7 @@ Item {
     if (gripped && onClose(gripped, x, y)) { held = { none: true, close: gripped, sx: x, sy: y }; return }
     var head = headAt(x, y), w = head ? null : windowAt(x, y)
     var ws = head || (w ? 0 : workspaceAt(x, y))
-    if (!w && !ws) { held = { none: true, sx: x, sy: y }; return }
+    if (!w && !ws) { held = { none: true, dead: raw.row.o > 0 && inside(box("row"), x, y), sx: x, sy: y }; return }
     var d = disp[w ? "w" + w.id : "p" + ws]
     held = {
       id: w ? w.id : "", ws: ws, from: w ? w.ws : ws, sx: x, sy: y, x: x, y: y, moved: false, over: 0,
@@ -989,7 +1051,7 @@ Item {
   function drag(x, y) {
     var h = held
     if (!h) {
-      if (target !== 1 || p < 0.9) return
+      if (target !== 1 || p < 0.9 || tabbing) return
       var w = windowAt(x, y)
       if (closedAt && Math.hypot(x - closedAt.x, y - closedAt.y) < 8) return
       closedAt = null
@@ -1031,7 +1093,9 @@ Item {
   // What is held never covers the numbers: nearing them it gets smaller, and it
   // stops just below them.
   function under(h) { return rail.y + rail.h + 4 + (h.ws ? headH + 4 : 8) }
-  function least(h) { return Math.min(raw["p" + h.from].k, Style.space(190) / h.nw) }
+  function least(h) { return Math.min(scaleOf(h.from), Style.space(190) / h.nw) }
+  // Out of the row, a window is as large as on the workspace in front.
+  function scaleOf(ws) { return (raw["p" + ws] || raw["p" + big]).k }
   function heldAt(h) {
     var low = under(h), x = h.x - h.gx * h.nw * h.k, y = Math.max(low, h.y - h.gy * h.nh * h.k)
     return { x: x + (h.x - h.nw * h.k / 2 - x) * h.dock, y: y + (low - y) * h.dock }
@@ -1051,6 +1115,11 @@ Item {
     }
     return Layout.nest(tiles, x, y, any === "any", h.spot, after)
   }
+  // Anything held that is not minimized yet can be, by dropping it in the row: everything
+  // down there is that. With nothing in it there is no row, but a place for one instead of
+  // the search line.
+  readonly property bool lowering: held !== null && held.moved === true && !!held.id && held.from !== Layout.DOWN
+  function atRow(y) { return y >= (raw.row.o ? raw.row.y - headH : snap.area.y + snap.area.h - Layout.FOOT) }
   function retarget(h, x, y) {
     h.rail = railAt(x, y)
     if (h.rail) h.spot = null
@@ -1062,10 +1131,19 @@ Item {
       heldChanged()
       return
     }
+    if (!h.ws && atRow(y)) {
+      openGap(null)
+      h.over = Layout.DOWN
+      h.spot = null
+      h.want = Layout.small(snap.area, { w: h.nw, h: h.nh }) * 1.04
+      held = h
+      heldChanged()
+      return
+    }
     var aim = h.ws ? { over: slotAt(x, y) } : aimAt(x, y, h.from)
     if (cellAt(x, y) || (aim.gap && !roomFor(h, aim.gap))) aim = { over: 0 }
     h.over = aim.over
-    var small = raw["p" + (h.over > 0 ? h.over : h.from)].k
+    var small = scaleOf(h.over > 0 ? h.over : h.from)
     h.want = prefs.view === "strip" && (h.over < 0 || (h.over !== look && y < raw["p" + look].y)) ? raw.ghost.nw / snap.area.w * (h.ws ? 1.04 : 1.35) : small * 1.04
     h.spot = spotFor(h, x, y)
     // Small enough to leave the half it would take in sight, and no larger again
@@ -1110,6 +1188,7 @@ Item {
     var at = resting(h), to = h.over
     if (h.rail && !to) { insert(h, null, at, h.rail); return }
     if (to === -1 && gap) { insert(h, gap, at); return }
+    if (to === Layout.DOWN && h.from !== to) { minimize(h.id, at); return }
     // Beside one on its own workspace, unless that is where it is already.
     var s = h.spot, w = win(h.id), same = s && w && Math.max(Math.abs(s.x - w.x), Math.abs(s.y - w.y), Math.abs(s.w - w.w), Math.abs(s.h - w.h)) < 24
     if (to > 0 && (to !== h.from || (s && !same))) {
@@ -1127,6 +1206,14 @@ Item {
     dropped = { id: id, ws: to, at: at, was: w && w.ws === to ? w : null }
     dropGiveUp.restart()
     desktop.moveWindow(id, to, spot || null)
+    desktop.refresh()
+    compose()
+  }
+  function minimize(id, at) {
+    sent[Layout.DOWN] = true
+    dropped = { id: id, ws: Layout.DOWN, at: at, was: null }
+    dropGiveUp.restart()
+    desktop.minimizeWindow(id)
     desktop.refresh()
     compose()
   }
@@ -1252,7 +1339,11 @@ Item {
       opacity: root.revealed ? 1 : 0.0015
       focus: true
       Keys.onPressed: function(event) { root.key(event) }
-      Keys.onReleased: function(event) { if (event.key === Qt.Key_Meta || event.key === Qt.Key_Super_L || event.key === Qt.Key_Super_R) root.superDown = false }
+      Keys.onReleased: function(event) {
+        if (event.key === Qt.Key_Meta || event.key === Qt.Key_Super_L || event.key === Qt.Key_Super_R) root.superDown = false
+        // Hyprland's Lua says so too, unless it was read afresh meanwhile. The second one finds nothing to do.
+        if (event.key === Qt.Key_Alt) root.tab("go")
+      }
 
       Item {
         // Everything inside is placed in screen coordinates.
@@ -1346,6 +1437,35 @@ Item {
           }
         }
 
+        Rectangle {
+          // the row of minimized windows
+          id: rowBox
+          readonly property var b: root.box("row")
+          readonly property bool hot: root.lowering && root.held.over === Layout.DOWN
+          z: 90
+          x: b.x; y: b.y; width: b.w; height: b.h
+          visible: opacity > 0
+          opacity: b.o
+          radius: Style.cornerRadius
+          color: Qt.alpha(Commons.Color.background, 0.86)
+          border.width: hot ? 3 : 1
+          border.color: hot ? Commons.Color.accent : Qt.alpha(Commons.Color.foreground, 0.18)
+          Rectangle {
+            y: -root.headH
+            width: word.implicitWidth + 12; height: Style.space(19)
+            radius: Style.cornerRadius
+            color: rowBox.hot ? Commons.Color.accent : Qt.alpha(Commons.Color.background, 0.86) // it lies on the wallpaper
+            Text {
+              id: word
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: strings.t(root.lowering ? "minimized.drop" : "minimized")
+              color: rowBox.hot ? Commons.Color.background : Commons.Color.foreground
+              font { family: Style.font.family; pixelSize: Style.font.body; bold: true }
+            }
+          }
+        }
+
         Repeater {
           id: thumbs
           model: ScriptModel { values: root.wins.map(function(w) { return w.id }) }
@@ -1366,7 +1486,7 @@ Item {
             // overview opens that hands over to the selection.
             line: lifted || (root.p < 0.02 && w && w.ws === root.cur && (root.target === 0 ? root.sel : root.favourite(root.cur)) === modelData)
               ? Commons.Color.accent : Qt.rgba(0.35, 0.35, 0.35, 0.67)
-            z: lifted ? 800 : (carried ? 600 : 0) + (w && w.ws === root.big ? 200 : 100) + (w && w.floating ? 50 : 0) + (w ? Math.max(0, 40 - w.order) : 0)
+            z: lifted ? 800 : (carried ? 600 : 0) + (w && w.ws === root.big ? 200 : 100) + (w ? root.above(w) : 0)
             onReadyChanged: root.maybeReveal()
           }
         }
@@ -1532,9 +1652,9 @@ Item {
             required property string modelData
             readonly property var w: root.win(modelData)
             readonly property var b: root.box("w" + modelData)
-            readonly property bool below: root.prefs.view === "spread"
+            readonly property bool below: root.prefs.view === "spread" && w !== null && w.ws !== Layout.DOWN
             readonly property bool up: root.held !== null && root.held.moved === true && root.held.id === modelData
-            z: up ? 810 : w && root.carrying(w.ws) ? 806 : w && w.ws === root.big ? 345 : 340
+            z: up ? 810 : w && root.carrying(w.ws) ? 806 : (w && w.ws === root.big ? 345 : 340) + (selected ? 1 : 0)
             name: root.titles[modelData] || ""
             number: below && w ? Commons.I18n.formatNumber((w.ws - 1) % 10 + 1) : ""
             icon: w ? root.iconFor(w.cls) : ""
@@ -1654,6 +1774,31 @@ Item {
           }
         }
 
+        Rectangle {
+          // where the row will be, for the first one
+          id: rowPlace
+          readonly property bool wanted: root.lowering && !root.on(Layout.DOWN).length
+          readonly property bool hot: wanted && root.held.over === Layout.DOWN
+          z: 90
+          x: panel.area.x + (panel.area.w - width) / 2
+          y: panel.area.y + panel.area.h - height - 18
+          width: Style.space(340); height: Style.space(42)
+          visible: opacity > 0
+          opacity: wanted ? 1 : 0
+          Behavior on opacity { NumberAnimation { duration: Style.duration(90); easing.type: Easing.OutCubic } }
+          radius: Style.cornerRadius
+          color: Qt.alpha(Commons.Color.background, 0.86)
+          border.width: hot ? 3 : 1
+          border.color: hot ? Commons.Color.accent : Qt.alpha(Commons.Color.foreground, 0.4)
+          Text {
+            anchors.centerIn: parent
+            textFormat: Text.PlainText
+            text: strings.t("minimized.drop")
+            color: rowPlace.hot ? Commons.Color.accent : Commons.Color.foreground
+            font { family: Style.font.family; pixelSize: Style.font.body; bold: true }
+          }
+        }
+
         BorderSurface {
           z: 950
           readonly property bool found: root.wins.some(root.hit)
@@ -1661,7 +1806,7 @@ Item {
           y: panel.area.y + panel.area.h - height - 18
           width: Style.space(340)
           height: Style.space(42)
-          opacity: root.labels
+          opacity: root.labels * (1 - rowPlace.opacity)
           visible: opacity > 0
           radius: Style.cornerRadius
           color: root.query ? Commons.Color.menu.background : "transparent"
