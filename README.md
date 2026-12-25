@@ -13,7 +13,7 @@ It is drawn in your own theme, font and wallpaper, and works with the keyboard t
 ## Install
 
 ```bash
-omarchy plugin add https://github.com/itskaitou/omarchy-liftoff.git --enable
+omarchy plugin add https://github.com/vijaypotnuru/omarchy-liftoff.git --enable
 ~/.config/omarchy/plugins/itskaitou.liftoff/setup.sh on
 ```
 
