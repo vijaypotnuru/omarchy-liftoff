@@ -22,9 +22,8 @@ Item {
   signal moveKey(int slot) // a key that moves a window to that one of the ten
   signal went(int n) // another workspace is in front now
   signal rested() // something about the windows changed a moment ago
-  // Alt + Tab, from native/liftoff.lua: the window it has come to, "go" once Alt is let
-  // go, or "tap" when it went somewhere without the overview.
-  signal tabbed(string what)
+  // Alt + Tab, from native/liftoff.lua: see there. The windows are those it is about.
+  signal switching(real turn, string what, var windows)
 
   // Something fullscreen gets the screen to itself while the overview is closed.
   // Something maximized does not: the bar is still there. Hyprland says both are
@@ -157,29 +156,27 @@ Item {
     Hyprland.dispatch("function() local p, w, a = hl.plugin and hl.plugin.liftoff, hl.get_active_window(), hl.get_active_workspace() "
       + "if p and p.no_focus and w and w.workspace and a and w.workspace.id > 0 and w.workspace.id ~= a.id then p.no_focus() end end")
   }
-  // Going somewhere here must not take the pointer along: it stays where it is. Only
-  // Alt + Tab does what it does anywhere else, which is up to Hyprland's own settings.
-  function still(what, along) {
-    var all = what.map(function(w) { return "hl.dispatch(" + w + ") " }).join("")
-    if (along) { Hyprland.dispatch("function() " + all + "end"); return }
+  // Going somewhere here must not take the pointer along: it stays where it is.
+  function still(what) {
     Hyprland.dispatch("function() local at, no, ws = hl.get_cursor_pos(), hl.get_config(\"cursor.no_warps\"), hl.get_config(\"cursor.warp_on_change_workspace\") "
       + "local mr = hl.get_config(\"input.mouse_refocus\") hl.config({ input = { mouse_refocus = false }, cursor = { no_warps = true, warp_on_change_workspace = 0 } }) "
-      + "pcall(function() " + all + "end) "
+      + "pcall(function() " + what.map(function(w) { return "hl.dispatch(" + w + ") " }).join("") + "end) "
       + "hl.config({ input = { mouse_refocus = mr }, cursor = { no_warps = no, warp_on_change_workspace = ws } }) "
       + "local now = hl.get_cursor_pos() if at and now and (math.abs(at.x - now.x) > 1 or math.abs(at.y - now.y) > 1) then hl.dispatch(hl.dsp.cursor.move({ x = at.x, y = at.y })) end end")
   }
-  function focusWindow(id, along) {
+  function focusWindow(id) {
     var t = target(id)
     if (!t) return
     // Focus last: raising a window focuses whatever is under the pointer.
-    still(["hl.dsp.window.alter_zorder({ mode = \"top\", " + t + " })", "hl.dsp.focus({ " + t + " })"], along)
+    still(["hl.dsp.window.alter_zorder({ mode = \"top\", " + t + " })", "hl.dsp.focus({ " + t + " })"])
   }
-  // Alt + Tab: native/liftoff.lua keeps count. It has to know that the overview has come
-  // when called, and where the arrow keys went.
-  function tabHere() { tellTab("here", "") }
-  function tabFrom(id) { if (target(id)) tellTab("at", "\"0x" + plain(id) + "\"") }
-  function tellTab(what, arg) {
-    Hyprland.dispatch("function() local l = package.loaded.liftoff if type(l) == \"table\" and l." + what + " then l." + what + "(" + arg + ") end end")
+  // Alt + Tab is up to native/liftoff.lua. It has to know when what it called for is there,
+  // when that went away again, and which window was picked in it.
+  function here(turn) { answer("here(" + turn + ")") }
+  function over(turn) { answer("over(" + turn + ")") }
+  function land(turn, id) { if (target(id)) answer("land(" + turn + ", \"0x" + plain(id) + "\")") }
+  function answer(what) {
+    Hyprland.dispatch("function() local l = package.loaded.liftoff if type(l) == \"table\" and l.land then l." + what + " end end")
   }
   function focusWorkspace(n) {
     if (n > 0) still(["hl.dsp.focus({ workspace = \"" + Math.round(n) + "\" })"])
@@ -210,11 +207,11 @@ Item {
       + "hl.dispatch(hl.dsp.window.move({ workspace = \"" + tray + "\", follow = false, window = w })) end")
   }
   // It is simply there again, as from the dock: the overview has shown it coming.
-  function restoreWindow(id, n, along) {
+  function restoreWindow(id, n) {
     var t = target(id), animate = function(no) { return "hl.dsp.window.set_prop({ prop = \"no_anim\", value = \"" + no + "\", " + t + " })" }
     if (!t || !(n > 0)) return
     still([animate("1"), "hl.dsp.window.move({ workspace = \"" + Math.round(n) + "\", follow = false, " + t + " })",
-      "hl.dsp.window.alter_zorder({ mode = \"top\", " + t + " })", "hl.dsp.focus({ " + t + " })"], along)
+      "hl.dsp.window.alter_zorder({ mode = \"top\", " + t + " })", "hl.dsp.focus({ " + t + " })"])
     Hyprland.dispatch("function() hl.timer(function() if hl.get_window(\"address:0x" + plain(id) + "\") then hl.dispatch(" + animate("unset") + ") end end, "
       + "{ type = \"oneshot\", timeout = 400 }) end")
   }
@@ -320,7 +317,11 @@ Item {
       if (name === "liftoffclear") { root.closeKey(); return }
       if (name === "liftoffmove") { root.moveKey(Number(event.data) || 0); return }
       if (name === "liftoffgrab") { root.grab(String(event.data) === "1"); return }
-      if (name === "custom" && String(event.data).indexOf("liftofftab,") === 0) { root.tabbed(root.plain(String(event.data).slice(11))); return }
+      if (name === "custom" && String(event.data).indexOf("liftoffswitch,") === 0) {
+        var s = String(event.data).split(",")
+        root.switching(Number(s[1]), s[2], s.slice(3).map(root.plain))
+        return
+      }
       if (/^(openwindow|closewindow|movewindowv2|changefloatingmode|fullscreen|workspacev2|focusedmonv2|changeworkspaceid|liftoffplaced|configreloaded)$/.test(name)) { refreshSoon.restart(); rest.restart() }
     }
   }

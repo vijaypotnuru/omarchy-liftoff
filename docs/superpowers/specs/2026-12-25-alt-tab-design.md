@@ -1,5 +1,7 @@
 # Alt + Tab in the overview
 
+**Replaced on 26 December 2026 by `2026-12-25-alt-tab-like-fathom-design.md`. None of this is in the code any more.**
+
 Asked for on 25 December 2026.
 
 ## Why

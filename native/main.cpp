@@ -7,12 +7,16 @@
 #include <stdexcept>
 #include <algorithm>
 #include <optional>
+#include <string_view>
 
 extern "C" {
 #include <lauxlib.h>
 #include <lua.h>
 }
 
+#include <wayland-server-core.h>
+
+#include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/config/ConfigValue.hpp>
 #include <hyprland/src/desktop/state/FocusState.hpp>
 #include <hyprland/src/desktop/state/WindowState.hpp>
@@ -24,17 +28,21 @@ extern "C" {
 #include <hyprland/src/layout/target/Target.hpp>
 #include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
 #include <hyprland/src/managers/SeatManager.hpp>
+#include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
+#include <hyprland/src/managers/eventLoop/EventLoopTimer.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/managers/input/trackpad/TrackpadGestures.hpp>
 #include <hyprland/src/plugins/PluginAPI.hpp>
+#include <hyprland/src/protocols/ForeignToplevelWlr.hpp>
 
+#include "Closed.hpp"
 #include "Hotkey.hpp"
 #include "Swipe.hpp"
 
 static HANDLE              g_handle = nullptr;
 static CSwipe              g_swipe;
 static uint32_t            g_boundFingers = 0; // 0 while no gesture of ours is registered
-static CHyprSignalListener g_onBegin, g_onUpdate, g_onEnd, g_onKey, g_onButton;
+static CHyprSignalListener g_onBegin, g_onUpdate, g_onEnd, g_onKey, g_onButton, g_onClose;
 static CBox                g_area;          // where the overview is, set while it is open
 static uint32_t            g_heldButtons = 0; // Super + button presses we kept, as bits
 static std::optional<uint32_t> g_heldKey; // a key press we kept, so its release is ours too
@@ -208,6 +216,37 @@ static int luaNoFocus(lua_State* L) {
     return 0;
 }
 
+// The shell can ask for a picture of a window that closed a moment ago, not having
+// heard yet. Hyprland, up to 0.57, no longer knows the window then and does not
+// answer, and the whole shell goes down as it gives that picture back. So a closed
+// window stays until every program has given back its handle for it, which takes
+// milliseconds, and a picture of it is simply refused.
+static CClosed<PHLWINDOW>  g_closed;
+static SP<CEventLoopTimer> g_tidy;
+static constexpr auto      TIDY = std::chrono::milliseconds(10);
+
+static bool hasHandle(const PHLWINDOW& window) {
+    struct SLook {
+        const PHLWINDOW& window;
+        bool             found = false;
+    } look{window};
+    wl_client* client = nullptr;
+    wl_client_for_each(client, wl_display_get_client_list(g_pCompositor->m_wlDisplay)) {
+        wl_client_for_each_resource(
+            client,
+            [](wl_resource* resource, void* data) {
+                auto& look = *static_cast<SLook*>(data);
+                look.found = std::string_view{wl_resource_get_class(resource)} == "zwlr_foreign_toplevel_handle_v1" && wl_resource_get_user_data(resource) &&
+                    PROTO::foreignToplevelWlr->windowFromHandleResource(resource) == look.window;
+                return look.found ? WL_ITERATOR_STOP : WL_ITERATOR_CONTINUE;
+            },
+            &look);
+        if (look.found)
+            return true;
+    }
+    return false;
+}
+
 APICALL EXPORT std::string PLUGIN_API_VERSION() {
     return HYPRLAND_API_VERSION;
 }
@@ -291,6 +330,20 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
             post("liftoffgrab", e.state == WL_POINTER_BUTTON_STATE_RELEASED ? "0" : "1");
     });
 
+    g_tidy = makeShared<CEventLoopTimer>(
+        std::nullopt,
+        [](SP<CEventLoopTimer> self, void*) {
+            if (g_closed.tidy(now(), hasHandle))
+                self->updateTimeout(TIDY);
+        },
+        nullptr);
+    g_pEventLoopManager->addTimer(g_tidy);
+    g_onClose = Event::bus()->m_events.window.close.listen([](PHLWINDOW window) {
+        g_closed.keep(window, now());
+        if (!g_tidy->armed())
+            g_tidy->updateTimeout(TIDY);
+    });
+
     return {.name = "liftoff", .description = "Lets the Liftoff overview follow your fingers", .author = "itskaitou", .version = "0.1.0"};
 }
 
@@ -300,6 +353,11 @@ APICALL EXPORT void PLUGIN_EXIT() {
     g_onEnd.reset();
     g_onKey.reset();
     g_onButton.reset();
-    // Its code goes away with this library, so it cannot stay registered.
+    g_onClose.reset();
+    // Their code goes away with this library, so they cannot stay registered.
     unbind();
+    if (g_pEventLoopManager)
+        g_pEventLoopManager->removeTimer(g_tidy);
+    g_tidy.reset();
+    g_closed.clear();
 }

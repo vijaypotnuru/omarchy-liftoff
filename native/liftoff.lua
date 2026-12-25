@@ -3,6 +3,8 @@
 -- The overview starts out looking like the desktop, so a fade would only hide
 -- the first part of the motion.
 hl.layer_rule({ match = { namespace = "^liftoff$" }, no_anim = true, animation = "none" })
+-- What Alt + Tab shows fades in by itself, over a frosted desktop.
+hl.layer_rule({ match = { namespace = "^liftoff-tab$" }, no_anim = true, animation = "none", blur = true, ignore_alpha = 0.3 })
 
 -- Three fingers up: follow the fingers if the Hyprland plugin is loaded.
 -- Otherwise load.sh makes it open in one motion, from outside: here, replacing a
@@ -16,124 +18,195 @@ end
 
 hl.on("hyprland.start", function() hl.exec_cmd(load) end)
 
--- Alt + Tab. A quick tap goes back to the window used before on this workspace. That is
--- done right here, so it is instant, nothing moves, and it works without the shell. Only
--- when Alt stays down does the overview come up, and Tab goes through all it shows.
-local HOLD = 200 -- ms; a tap is over sooner
+-- Alt + Tab, the way Fathom does it: every window there is, the last used first. The keys are
+-- watched here, and all the switching is done here, so a quick tap is instant and works without
+-- the shell. Only when Alt stays down does the view come up, and then the choice is made there.
+--
+-- What the shell is told, each with the number of the turn it is about:
+--   list   the windows to go through, in order; a long list comes in parts
+--   ready  Tab was pressed: get the view ready, unseen, at this window
+--   show   Alt is still down: show it, at this one
+--   next, prev   Tab again
+--   go     Alt was let go: go to the one in front
+--   tap    Alt was let go before the view had come, and the switch is made already
+--   join   the view is up as it is, kept open with Space: this turn goes on in there
+-- And what it answers: here, over and land, at the end of this file.
+local HOLD = 90 -- ms; a tap is over sooner
+local OVERVIEW, VIEW, KEYS = "liftoff", "liftoff-tab", "liftoff" -- two layers and a submap
 local TRAY = "special:minimized"
 -- The keys that can be Alt: Ctrl, Alt and Super, which some layouts trade around.
 local CAN_BE_ALT = { [37] = true, [64] = true, [105] = true, [108] = true, [133] = true, [134] = true }
 local alt  -- the last of those to go down, so Alt as Tab is pressed
 local turn -- while Alt is held: the windows to go through, and how far it has come
+local goal -- where it is going, while something still has the keyboard
+local turns = os.time() -- no number comes twice, also when this file is read again
 
-local function tell(what) hl.dispatch(hl.dsp.event("liftofftab," .. what)) end
+local function number() turns = turns + 1 return turns end
+local function tell(t, what, address) hl.dispatch(hl.dsp.event(("liftoffswitch,%d,%s"):format(t.id, what) .. (address and "," .. address or ""))) end
 local function find(address) return hl.get_window("address:" .. address) end
 
--- The windows here by when they were last used, then those on this monitor's other
--- workspaces, then the minimized ones. And how many of them are here.
+-- Every window by when it was last used, those never used after them, and the minimized ones last.
 local function windows()
-  local here, screen, list, count = hl.get_active_workspace(), hl.get_active_monitor(), {}, 0
-  if not here or not screen then return list, count end
+  local list = {}
   for _, w in ipairs(hl.get_windows()) do
-    local ws = w.workspace
-    local rank = ws and (ws.name == TRAY and 3 or ws.id == here.id and 1 or not ws.special and w.monitor and w.monitor.id == screen.id and 2)
     -- Something small and pinned, such as a dictation bubble, is always in front.
     local badge = w.pinned and math.min(w.size.x, w.size.y) < 200
-    if rank and w.mapped and not w.hidden and not badge then
-      table.insert(list, { at = w.address, rank = rank, order = w.focus_history_id })
-      if rank == 1 then count = count + 1 end
+    if w.mapped and w.workspace and not w.hidden and not badge then
+      local order = w.focus_history_id
+      table.insert(list, { at = w.address, rank = w.workspace.name == TRAY and 3 or order < 0 and 2 or 1, order = order })
     end
   end
   table.sort(list, function(a, b) if a.rank ~= b.rank then return a.rank < b.rank end return a.order < b.order end)
-  return list, count
+  return list
 end
 
--- Is the overview up already, or at least there to come up? It is not standing by
--- while something is fullscreen.
-local function overview()
+-- Does one of ours have the keyboard?
+local function up(name)
   for _, layer in ipairs(hl.get_layers()) do
-    if layer.namespace == "liftoff" then return true, layer.keyboard_interactivity > 0 end
+    if (layer.namespace == VIEW or layer.namespace == name) and layer.mapped and layer.keyboard_interactivity > 0 then return true end
   end
-  local here = hl.get_active_workspace()
-  for _, w in ipairs(hl.get_windows()) do
-    if here and w.workspace and w.workspace.id == here.id and (w.fullscreen or 0) > 1 then return true, false end
-  end
-  return false, false
+  return false
 end
 
--- The window it has come to, going round among the first so many of them.
-local function among(t, count) return t.list[(t.n - 1) % count + 1].at end
-
-local function show()
-  turn.shown = true
-  tell(among(turn, #turn.list))
+-- Goes to a window. Hyprland gives the keyboard to none while the view or the overview has it,
+-- and to one of its own choice once they let go, so that comes first.
+local function land(address)
+  local mine, tries = { address }, 100
+  goal = mine
+  local function try()
+    if goal ~= mine then return end
+    if up(OVERVIEW) and tries > 0 then
+      tries = tries - 1
+      hl.timer(try, { type = "oneshot", timeout = 5 })
+      return
+    end
+    goal = nil
+    local w = find(address)
+    if not w then return end
+    if w.workspace and w.workspace.name == TRAY then
+      -- It is simply there again, as from the dock.
+      local function still(value) if find(address) then hl.dispatch(hl.dsp.window.set_prop({ prop = "no_anim", value = value, window = "address:" .. address })) end end
+      still("1")
+      hl.dispatch(hl.dsp.window.move({ workspace = hl.get_active_workspace(), follow = false, window = w }))
+      hl.timer(function() still("unset") end, { type = "oneshot", timeout = 400 })
+    end
+    -- Raising one can give the keyboard to whatever is under the pointer, so focus it last.
+    hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top", window = w }))
+    hl.dispatch(hl.dsp.focus({ window = w }))
+  end
+  try()
 end
+
+-- The user's other shortcuts with Alt wait while the view is up: these keys are for it then.
+local function mute(on)
+  if on then hl.dispatch(hl.dsp.submap(KEYS)) elseif hl.get_current_submap() == KEYS then hl.dispatch(hl.dsp.submap("reset")) end
+end
+local function over() turn = nil; mute(false) end
+
+local function at(t) return t.list[(t.n - 1) % #t.list + 1].at end
 
 local function step(way)
+  if not turn and up() then
+    turn = { id = number(), key = alt, came = true }
+    tell(turn, "join")
+  end
+  if turn and turn.came then return tell(turn, way > 0 and "next" or "prev") end
   local new = not turn
   if new then
-    local list, here = windows()
-    local used = hl.get_active_window()
-    -- It sets off from the window in use. When that is not one of these, such as the
-    -- console, or there is none, the first one is next.
-    local first = here > 0 and used ~= nil and used.address == list[1].at
-    turn = { list = list, here = here, key = alt, n = (first or way < 0) and 1 or 0, alone = #list == 0 or (#list == 1 and first) }
+    local list, used = windows(), hl.get_active_window()
+    -- It sets off from the window in use. When that is not one of these, or there is none, the
+    -- first one is next.
+    local first = list[1] and used and used.address == list[1].at
+    turn = { id = number(), key = alt, list = list, n = (first or way < 0) and 1 or 0, alone = #list == 0 or (#list == 1 and first) }
   end
   if turn.alone then return end
   for _ = 1, #turn.list do
     turn.n = turn.n + way
-    if find(among(turn, #turn.list)) then break end -- not closed meanwhile
+    if find(at(turn)) then break end -- not closed meanwhile
   end
-  if turn.shown then return show() end
+  if turn.shown then return tell(turn, way > 0 and "next" or "prev") end
   if not new then return end
-  local there, up = overview()
-  if up then return show() end
   local mine = turn
-  if there then hl.timer(function() if turn == mine then show() end end, { type = "oneshot", timeout = HOLD }) end
+  -- Hyprland cuts a message off at 1024 characters.
+  for i = 1, #mine.list, 50 do
+    local part = {}
+    for j = i, math.min(i + 49, #mine.list) do table.insert(part, mine.list[j].at) end
+    tell(mine, "list", table.concat(part, ","))
+  end
+  tell(mine, "ready", at(mine))
+  hl.timer(function()
+    if turn ~= mine then return end
+    mine.shown = true
+    tell(mine, "show", at(mine))
+  end, { type = "oneshot", timeout = HOLD })
 end
 
--- Alt was let go before the overview came. That may have been called for already, but the
--- shell can be busy, and a tap does not wait for it.
-local function tap(t)
-  local w, used = t.here > 0 and not t.alone and find(among(t, t.here)) or nil, hl.get_active_window()
-  if w and used and used.address == w.address then w = nil end
-  -- The overview may be on its way here, or still to a window picked just before.
-  if w or t.shown then tell("tap") end
-  if not w then return end
-  hl.dispatch(hl.dsp.focus({ window = w }))
-  hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top", window = w }))
+-- Alt was let go.
+local function finish()
+  local t = turn
+  over()
+  if t.alone then return end
+  if t.came then return tell(t, "go") end
+  -- The view may have been called for already, but the shell can be busy, and a tap does not
+  -- wait for it.
+  tell(t, "tap")
+  local used = hl.get_active_window()
+  if not (used and used.address == at(t)) then land(at(t)) end
 end
 
--- A shortcut on letting go of Alt only works when nothing else was pressed, so this
--- watches the key itself.
+-- A shortcut on letting go of Alt only works when nothing else was pressed, so this watches the
+-- key itself. It comes before Hyprland looks for a shortcut, so one that waits for Alt to be let
+-- go, such as push-to-talk, is heard again by then.
 hl.on("input.keyboard.key", function(code, _, state)
   if not CAN_BE_ALT[code] then return end
   if state ~= 0 then
     -- Down again: it went up unseen, as on the way to another console.
-    if turn and turn.key == code and not turn.shown then turn = nil end
+    if turn and turn.key == code and not turn.shown and not turn.came then
+      if not turn.alone then tell(turn, "tap") end
+      turn = nil
+    end
     alt = code
     return
   end
   if code == alt then alt = nil end
-  if not turn or (turn.key and turn.key ~= code) then return end
-  local done = turn
-  turn = nil
-  -- Once the overview has come, it does the switching. And it has to while it holds the
-  -- keyboard, because Hyprland focuses no window then.
-  local _, up = overview()
-  if done.shown and (done.came or up) then tell("go") else tap(done) end
+  if turn and (not turn.key or turn.key == code) then finish() end
 end)
+-- The shell can be gone all of a sudden, and the view with it.
+hl.on("layer.closed", function(layer) if layer.namespace == VIEW and turn and turn.came then over() end end)
 
-for keys, way in pairs({ ["ALT + TAB"] = 1, ["ALT + SHIFT + TAB"] = -1 }) do
-  hl.unbind(keys)
-  hl.bind(keys, function() step(way) end, { description = way > 0 and "Focus on next window" or "Focus on previous window" })
+local function bind()
+  for keys, way in pairs({ ["ALT + TAB"] = 1, ["ALT + SHIFT + TAB"] = -1 }) do
+    hl.bind(keys, function() step(way) end, { description = way > 0 and "Focus on next window" or "Focus on previous window", repeating = true })
+  end
+end
+hl.unbind("ALT + TAB")
+hl.unbind("ALT + SHIFT + TAB")
+bind()
+hl.define_submap(KEYS, bind)
+
+-- Hyprland keeps its submap when it reads the config again. If Alt was down just then, with the
+-- view up, this goes on with it.
+if hl.get_current_submap() == KEYS then
+  if up() then
+    turn = { id = number(), came = true }
+    tell(turn, "join")
+  else
+    mute(false)
+  end
 end
 
 return {
-  -- The overview has come when called.
-  here = function() if turn and turn.shown then turn.came = true end end,
-  -- The arrow keys move along the overview too, and Tab goes on from there.
-  at = function(address)
-    for i, w in ipairs(turn and turn.list or {}) do if w.at == address then turn.n = i end end
+  -- The view is up.
+  here = function(id)
+    if not turn or turn.id ~= id then return end
+    turn.came = true
+    mute(true)
+  end,
+  -- It was closed without going anywhere.
+  over = function(id) if turn and turn.id == id then over() end end,
+  -- This window was picked in it.
+  land = function(id, address)
+    if turn and turn.id == id then over() end
+    land(address)
   end,
 }

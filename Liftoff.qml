@@ -8,6 +8,7 @@ import qs.Commons as Commons
 import qs.Ui
 import "lib/Layout.js" as Layout
 import "lib/Motion.js" as Motion
+import "fathom/src" as Fathom
 
 // p runs from 0, the desktop, to 1, the overview. Fingers or a spring move it,
 // and Layout says where everything is for any p. When something else changes
@@ -144,7 +145,7 @@ Item {
     function onCloseKey() { root.closeOne() }
     function onMoveKey(slot) { root.sendOne(slot) }
     function onFocused(id) { root.keep(id) }
-    function onTabbed(what) { root.tab(what) }
+    function onSwitching(turn, what, windows) { root.switching(turn, what, windows) }
     function onGrab(down) { if (!down) root.lift(pointer.mouseX, pointer.mouseY); else if (pointer.containsMouse) root.press(pointer.mouseX, pointer.mouseY) }
     function onSwipe(kind, a, b) {
       if (kind === "begin") root.swipeBegin()
@@ -475,6 +476,7 @@ Item {
     if (!desktop) return false
     var s = desktop.snapshot()
     if (!s) return false
+    switcher.cancel()
     snap = s; cur = s.cur; look = s.cur
     pan = middle(cur); panStop()
     query = ""; ring = false; prefsOpen = false; held = null; dropped = null; swapped = null; going = null; off = {}; ringOff = null
@@ -518,7 +520,6 @@ Item {
   }
   function aim(to, speed, pace) {
     target = to
-    if (!to) tabbing = false
     // Letting go of a slow swipe settles gently; 2 is a brisk drag, 4 a flick, and a
     // key press (no speed at all) wants to be there.
     closeW = pace || 32
@@ -557,10 +558,10 @@ Item {
   property var going: null
   function send(to) {
     going = to
-    if (to.id) desktop.focusWindow(to.id, to.along && !to.tries)
+    if (to.id) desktop.focusWindow(to.id)
     else if (to.tries || to.ws !== snap.cur) desktop.focusWorkspace(to.ws)
     if (to.tries) return
-    landOn(to.id, to.ws, to.along)
+    landOn(to.id, to.ws)
     again.restart()
   }
   // Where windows went from here. If the one with the keyboard was among them, or
@@ -571,27 +572,23 @@ Item {
   // Without one, on an empty workspace, nothing may have the keyboard.
   property var chosen: null
   function keep(id) {
-    if (!chosen) return
-    // The overview letting go: for an instant nothing has the keyboard, then some window
-    // does. With the pointer gone along, that is all there is to get past.
-    if (!id) { chosen.free = true; return }
-    if (id === chosen.id.replace(/^0x/, "")) { if (chosen.along && chosen.free) chosen = null; return }
+    if (!chosen || !id || id === chosen.id.replace(/^0x/, "")) return
     if (target === 1 || swiping || Date.now() > chosen.until || chosen.tries++ > 5) { chosen = null; return }
     var c = chosen
     Qt.callLater(function() { if (chosen === c) { if (c.id) desktop.focusWindow(c.id); else desktop.dropFocus() } })
   }
-  function landOn(id, ws, along) { chosen = id || !on(ws).length ? { id: id, until: Date.now() + 700, tries: 0, along: along } : null }
+  function landOn(id, ws) { chosen = id || !on(ws).length ? { id: id, until: Date.now() + 700, tries: 0 } : null }
   function goAgain() {
     if (!going || target !== 0 || swiping || going.tries++ >= 4) return
     send(going)
     if (chosen && !chosen.id) desktop.dropFocus()
   }
   Timer { id: again; interval: 60; onTriggered: root.goAgain() }
-  function jump(ws, id, along) {
+  function jump(ws, id) {
     if (!snap || ids.indexOf(ws) === -1) return
     cancelDrag()
     // Switch underneath straight away, so the desktop is ready when we land.
-    send({ ws: ws, id: id || "", from: snap.cur, tries: 0, along: along })
+    send({ ws: ws, id: id || "", from: snap.cur, tries: 0 })
     rebase(function() { cur = ws; look = ws; if (id) { sel = id; raise(id) } })
     query = ""; ring = false; prefsOpen = false
     land()
@@ -614,15 +611,15 @@ Item {
     if (ids.indexOf(n) === -1 && Math.floor((n - 1) / 10) !== Math.floor((cur - 1) / 10)) { if (n < 9000) leave(); return } // on another monitor
     goTo(n)
   }
-  function pick(id, along) { var w = win(id); if (w && w.ws === Layout.DOWN) bringBack(w, along); else if (w) jump(w.ws, id, along) }
+  function pick(id) { var w = win(id); if (w && w.ws === Layout.DOWN) bringBack(w); else if (w) jump(w.ws, id) }
   // It lands on top of the others there, as it will be on the desktop.
   function raise(id, more) { snap = Object.assign({}, snap, { wins: wins.map(function(w) { return w.id === id ? Object.assign({}, w, { order: -1 }, more) : w }) }) }
   // A minimized window comes back to the workspace you are on, as it does from the dock.
-  function bringBack(w, along) {
+  function bringBack(w) {
     cancelDrag()
     going = { ws: cur, id: w.id, from: snap.cur, tries: 0 }
-    landOn(w.id, cur, along)
-    desktop.restoreWindow(w.id, cur, along)
+    landOn(w.id, cur)
+    desktop.restoreWindow(w.id, cur)
     desktop.refresh()
     again.restart()
     rebase(function() { raise(w.id, { ws: cur }); look = cur; sel = w.id })
@@ -650,32 +647,20 @@ Item {
   }
 
   // ---- Alt + Tab
-  // native/liftoff.lua watches the keys. It says which window is next, once Alt has been
-  // down for a moment, and when it is let go. The arrow keys can choose as well, but the
-  // pointer only by clicking: a nudge must not change where this ends.
-  property bool tabbing: false
-  function tab(what) {
-    if (what === "go") {
-      if (!tabbing) return
-      tabbing = false
-      if (held && held.moved) return
-      if (win(sel)) pick(sel, true); else jump(look)
-    }
-    else if (what === "tap") {
-      // Hyprland has switched by itself: Alt went up before this had come. So out of its
-      // way, and without going back to a window picked just before.
-      if (tabbing) aim(0)
-      chosen = null; going = null; again.stop()
-      if (shown && target === 0 && !swiping) { p = 0; vel = 0; tick.stop(); hide() }
-    }
-    else if (!swiping && !(held && held.moved)) {
-      if (target !== 1) open()
-      if (target !== 1) return
-      if (!tabbing) desktop.tabHere()
-      tabbing = true; query = ""; prefsOpen = false
-      var w = win(what)
-      if (w) turnTo(w)
-    }
+  // native/liftoff.lua watches the keys and does the switching. When Alt stays down, this
+  // shows what there is to choose from, the way Fathom does: it is Fathom's own view, see
+  // fathom/. The overview has no part in it but to get out of the way.
+  property alias switcher: switcher
+  Fathom.Fathom { id: switcher; desktop: root.desktop; wallpaper: paper.source; wallpaperSize: panel.decode }
+  function switching(turn, what, windows) {
+    switcher.told(turn, what, windows)
+    if (what === "tap" || (what === "show" && switcher.revealed)) stepAside(what === "tap")
+  }
+  function stepAside(now) {
+    chosen = null; going = null; again.stop(); sent = {}
+    if (!shown || swiping) return
+    if (target === 1) leave()
+    if (now) { p = 0; vel = 0; tick.stop(); hide() }
   }
 
   Timer {
@@ -819,9 +804,7 @@ Item {
     var k = event.key, text = event.text
     event.accepted = true
     if (k === Qt.Key_Meta || k === Qt.Key_Super_L || k === Qt.Key_Super_R) { superDown = true; return }
-    var mods = event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)
-    var choosing = [Qt.Key_Escape, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down].indexOf(k) !== -1
-    if (mods && !(tabbing && mods === Qt.AltModifier && choosing)) { event.accepted = false; return }
+    if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) { event.accepted = false; return }
     if (k === Qt.Key_Escape) {
       if (prefsOpen) prefsOpen = false
       else if (held && held.moved) cancelDrag()
@@ -844,14 +827,12 @@ Item {
     }
     else if (text.length === 1 && text.charCodeAt(0) >= 32 && text.charCodeAt(0) !== 127 && (query || text !== " ")) search(query + text.toLowerCase())
     else event.accepted = false
-    if (tabbing) desktop.tabFrom(sel)
   }
 
   // ---- pointer
   function inside(r, x, y) { return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h }
-  // Within a workspace floating windows are in front, then the most recently used. While
-  // Alt + Tab is on one, that is, whatever lies over it on the desktop.
-  function above(w) { return tabbing && w.id === sel ? 95 : (w.floating ? 50 : 0) + 40 - w.order / 25 }
+  // Within a workspace floating windows are in front, then the most recently used.
+  function above(w) { return (w.floating ? 50 : 0) + 40 - w.order / 25 }
   function windowAt(x, y) {
     var best = null
     wins.forEach(function(w) {
@@ -1051,7 +1032,7 @@ Item {
   function drag(x, y) {
     var h = held
     if (!h) {
-      if (target !== 1 || p < 0.9 || tabbing) return
+      if (target !== 1 || p < 0.9) return
       var w = windowAt(x, y)
       if (closedAt && Math.hypot(x - closedAt.x, y - closedAt.y) < 8) return
       closedAt = null
@@ -1339,11 +1320,7 @@ Item {
       opacity: root.revealed ? 1 : 0.0015
       focus: true
       Keys.onPressed: function(event) { root.key(event) }
-      Keys.onReleased: function(event) {
-        if (event.key === Qt.Key_Meta || event.key === Qt.Key_Super_L || event.key === Qt.Key_Super_R) root.superDown = false
-        // Hyprland's Lua says so too, unless it was read afresh meanwhile. The second one finds nothing to do.
-        if (event.key === Qt.Key_Alt) root.tab("go")
-      }
+      Keys.onReleased: function(event) { if (event.key === Qt.Key_Meta || event.key === Qt.Key_Super_L || event.key === Qt.Key_Super_R) root.superDown = false }
 
       Item {
         // Everything inside is placed in screen coordinates.

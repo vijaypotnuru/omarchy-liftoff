@@ -32,8 +32,6 @@ The first is `Super + D`, the second is `Super` and a middle click. Do the same 
 
 ## Use
 
-Tap `Alt + Tab` to go to the window you used before on this workspace, and again to go back. Keep `Alt` down and the overview comes up: `Tab` goes on to the next window, `Shift + Tab` back, and letting go of `Alt` takes you there. It goes through this workspace first, then this screen's others, then the minimized windows. Esc leaves you where you were.
-
 | In the overview | |
 |---|---|
 | Click a window | go to it |
@@ -49,6 +47,23 @@ Tap `Alt + Tab` to go to the window you used before on this workspace, and again
 | Arrows, Enter | choose with the keyboard |
 | Click a number along the top, or `1` to `9` | go to that workspace, empty or not |
 | Swipe down, Esc | go back |
+
+### Alt + Tab
+
+Tap it to go to the window you used before, on whatever workspace that is, and again to go back. Keep `Alt` down and your windows come up as a stack of live cards, the last used in front and older ones further back, with a map of your workspaces below. Let go of `Alt` to go to the one in front. This is [Fathom](https://github.com/mtolhuys/fathom) by Maarten Tolhuijs, built into Liftoff.
+
+| With `Alt` down | |
+|---|---|
+| `Tab`, `Shift + Tab` | one window further, one back. Keep `Tab` down to run through them |
+| `↓` and `↑`, mouse wheel | the same, up to the last and the first |
+| `→` and `←`, `1` to `9` | the next or previous workspace, or that one |
+| `Home`, `End`, `Page Up`, `Page Down` | the first, the last, five at a time |
+| Type | only windows that match |
+| `Enter`, or click a window, on the map too | go there at once |
+| `Space` | keep it open without `Alt` |
+| Esc, or click beside the windows | leave everything as it was. Esc first clears what you typed |
+
+Minimized windows come last, and come back to the workspace you are on.
 
 ## Make it yours
 
@@ -72,6 +87,8 @@ Tap `Alt + Tab` to go to the window you used before on this workspace, and again
 - `Super` + drag works too, the way it does on the desktop. That also needs the Hyprland plugin.
 - It opens on the screen in use and shows that screen's workspaces.
 - Small pinned windows, such as a dictation bubble, are not among those `Alt + Tab` goes through.
+- You do not need the Fathom plugin for `Alt + Tab`. What you set for it in a `[fathom]` section of `~/.config/omarchy/shell.toml` counts here too, except for `show-scratchpads` and `open-on-single`.
+- With Hyprland 0.57 the whole shell can go down when a window closes just as its live picture is taken, in the overview or in `Alt + Tab`. The Hyprland plugin prevents that, and Hyprland has it fixed for its next version.
 - Tested on Hyprland 0.57.2.
 
 ## Remove
@@ -88,7 +105,8 @@ omarchy plugin remove itskaitou.liftoff
 ```bash
 node --test tests/lib.test.mjs
 lua tests/tab.test.lua
+tests/view.test.sh
 cmake -S native -B build && cmake --build build && ctest --test-dir build
 ```
 
-MIT licensed. The pictures show the Pistachio theme, and a wallpaper from Omarchy's Tokyo Night.
+MIT licensed. The folder `fathom` is Maarten Tolhuijs's work, MIT licensed as well, with changes noted at the top of its files. The pictures show the Pistachio theme, and a wallpaper from Omarchy's Tokyo Night.
