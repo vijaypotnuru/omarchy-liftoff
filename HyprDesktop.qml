@@ -223,6 +223,24 @@ Item {
     return o && o.tiledLayout && o.tiledLayout !== "dwindle" ? "" : places
   }
 
+  // The same for snap layouts. Where Omarchy floats every window there is none.
+  function snaps(n) {
+    return root.windows().some(function(t) {
+      return workspaceOf(t) === n && (t.lastIpcObject.tags || []).some(function(tag) { return /^omarchy-floating-workspace\b/.test(tag) })
+    }) ? "" : halves(n)
+  }
+  // Divides a workspace as a plan from lib/Snap.js says; the windows in away go to
+  // another one. All of it is done by native/liftoff.lua.
+  function arrange(n, area, plan, away, to) {
+    var name = function(id) { return "\"0x" + plain(id) + "\"" }, list = function(l) { return "{ " + l.join(", ") + " }" }, f = plan.free
+    if (!(n > 0) || !plan.all.concat(away).every(target)) return
+    Hyprland.dispatch("function() local l = package.loaded.liftoff if type(l) == \"table\" and l.snap then l.snap({ "
+      + "ws = " + Math.round(n) + ", w = " + area.w + ", h = " + area.h + ", all = " + list(plan.all.map(name)) + ", steps = "
+      + list(plan.steps.map(function(s) { return list([name(s.id), name(s.onto), "\"" + s.side + "\"", s.keeps.toFixed(6)]) }))
+      + ", left = " + f.l.toFixed(6) + ", top = " + f.t.toFixed(6) + ", right = " + f.r.toFixed(6) + ", bottom = " + f.b.toFixed(6)
+      + ", away = " + list(away.map(name)) + ", to = " + Math.round(to || 0) + " }) end end")
+  }
+
   // Two workspaces trade numbers, so everything on them stays just as it was
   // arranged. All in one go, by way of a number nothing uses. Or one takes a
   // number that is free.
@@ -233,6 +251,8 @@ Item {
     var step = function(from, to) { return "hl.dispatch(hl.dsp.workspace.change_id({ workspace = \"" + Math.round(from) + "\", id = " + Math.round(to) + " })) " }
     var free = root.used().indexOf(b) === -1
     Hyprland.dispatch("function() " + (free ? step(a, b) : step(a, spare) + step(b, a) + step(spare, b)) + "end")
+    // Room a snap layout keeps free goes by the number.
+    Hyprland.dispatch("function() local l = package.loaded.liftoff if type(l) == \"table\" and l.check then l.check() end end")
   }
   function elsewhere(n) {
     var m = Hyprland.focusedMonitor
@@ -317,6 +337,7 @@ Item {
       if (name === "liftoffclear") { root.closeKey(); return }
       if (name === "liftoffmove") { root.moveKey(Number(event.data) || 0); return }
       if (name === "liftoffgrab") { root.grab(String(event.data) === "1"); return }
+      if (name === "custom" && String(event.data) === "liftoffsnapped") { refreshSoon.restart(); return }
       if (name === "custom" && String(event.data).indexOf("liftoffswitch,") === 0) {
         var s = String(event.data).split(",")
         root.switching(Number(s[1]), s[2], s.slice(3).map(root.plain))

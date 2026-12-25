@@ -195,7 +195,82 @@ if hl.get_current_submap() == KEYS then
   end
 end
 
+-- Snap layouts: the shell says which windows a workspace has, and how to divide it among them.
+-- Hyprland's dwindle layout cuts a tile in two for every window that comes, in halves. The native
+-- plugin's place() says where to cut, and for as long as that takes the config says what share
+-- the tile keeps. So these are tiles like any other, to be resized and moved as always.
+local free = {} -- workspace -> the rule that keeps part of it empty, and for which windows
+
+local function there(ws, left)
+  local ids = {}
+  for _, w in ipairs(hl.get_windows()) do
+    if w.mapped and not w.hidden and not w.floating and w.workspace and w.workspace.id == ws and w.address ~= left then table.insert(ids, w.address) end
+  end
+  table.sort(ids)
+  return table.concat(ids, " ")
+end
+local function fill(ws)
+  if free[ws] then free[ws].rule:set_enabled(false) end
+  free[ws] = nil
+end
+-- Once a window comes or goes there, the workspace is shared out in the usual way again. A move
+-- is not over yet when it is announced.
+local function check()
+  hl.timer(function() for ws, f in pairs(free) do if there(ws) ~= f.windows then fill(ws) end end end, { type = "oneshot", timeout = 1 })
+end
+hl.on("window.open", check)
+hl.on("window.close", check)
+hl.on("window.move_to_workspace", check)
+
+-- Nothing in the layout can be empty, but gaps can be as large as you like.
+local function keep_free(p)
+  local out, within = hl.get_config("general.gaps_out"), hl.get_config("general.gaps_in")
+  local w, h, gaps = p.w - out.left - out.right, p.h - out.top - out.bottom, {}
+  local function gap(side, share, of) gaps[side] = out[side] + (share > 0 and math.floor(of * share + 0.5) + within[side] or 0) end
+  gap("left", p.left, w); gap("right", p.right, w); gap("top", p.top, h); gap("bottom", p.bottom, h)
+  -- As a range: a rule for just the number would become part of one the user has for it.
+  free[p.ws] = { windows = there(p.ws), rule = hl.workspace_rule({ workspace = ("r[%d-%d]"):format(p.ws, p.ws), gaps_out = gaps }) }
+end
+
+-- p.ws the workspace, p.w and p.h how large it is, p.all its windows, p.steps how to divide it:
+-- { window, the one it goes beside, "r" or "d", the share that one keeps }. p.left, p.top, p.right
+-- and p.bottom are the shares that stay empty. The windows in p.away go to workspace p.to.
+local function snap(p)
+  local place = hl.plugin and hl.plugin.liftoff and hl.plugin.liftoff.place
+  if not place then return end
+  fill(p.ws)
+  local function go(address, ws)
+    local w = find(address)
+    if w and not (w.workspace and w.workspace.id == ws) then hl.dispatch(hl.dsp.window.move({ workspace = tostring(ws), follow = false, window = w })) end
+  end
+  for _, address in ipairs(p.away) do go(address, p.to) end
+  for _, address in ipairs(p.all) do go(address, p.ws) end
+  for _, w in ipairs(hl.get_windows()) do
+    if w.workspace and w.workspace.id == p.ws and (w.fullscreen or 0) ~= 0 then hl.dispatch(hl.dsp.window.fullscreen({ mode = w.fullscreen == 1 and "maximized" or "fullscreen", action = "unset", window = w })) end
+  end
+  for _, address in ipairs(p.all) do
+    local w = find(address)
+    if w and w.floating then hl.dispatch(hl.dsp.window.float({ action = "off", window = w })) end
+  end
+  -- The tile to cut is looked for by where it is, not by what is under the pointer.
+  local was = {}
+  for _, key in ipairs({ "use_active_for_splits", "default_split_ratio", "split_bias" }) do was[key] = hl.get_config("dwindle." .. key) end
+  pcall(function()
+    for _, s in ipairs(p.steps) do
+      hl.config({ dwindle = { use_active_for_splits = true, default_split_ratio = 2 * s[4], split_bias = 0 } })
+      place(s[1]:gsub("^0x", ""), s[2]:gsub("^0x", ""), s[3])
+    end
+  end)
+  hl.config({ dwindle = was })
+  if p.left + p.top + p.right + p.bottom > 0 then keep_free(p) end
+  -- A rule changes the layout a moment later, and Hyprland has no event for that.
+  hl.timer(function() hl.dispatch(hl.dsp.event("liftoffsnapped")) end, { type = "oneshot", timeout = 1 })
+end
+
 return {
+  snap = snap,
+  -- Workspaces traded numbers, and a rule goes by number.
+  check = check,
   -- The view is up.
   here = function(id)
     if not turn or turn.id ~= id then return end

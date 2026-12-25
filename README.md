@@ -36,6 +36,7 @@ The first is `Super + D`, the second is `Super` and a middle click. Do the same 
 |---|---|
 | Click a window | go to it |
 | Drag a window | move it to another workspace, onto the side of a tile you drop it on, or beside another tile on its own. Between two, it gets a new one there; on the + or anywhere else, one at the end; on a number along the top, that one |
+| Drag a window up to the numbers | pick a layout for its workspace, see [Snap layouts](#snap-layouts) |
 | Drag a workspace | by the title bar that comes up when you point above it, or its wallpaper: swap it with another, or drop it on a number along the top to give it that one |
 | Click a minimized window, in the row along the bottom | bring it back to the workspace you are on |
 | Drag a window down there | minimize it. Drag one out to put it on a workspace |
@@ -47,6 +48,20 @@ The first is `Super + D`, the second is `Super` and a middle click. Do the same 
 | Arrows, Enter | choose with the keyboard |
 | Click a number along the top, or `1` to `9` | go to that workspace, empty or not |
 | Swipe down, Esc | go back |
+
+### Snap layouts
+
+As in Windows 11. Drag a window up towards the numbers and four layouts come up below them: halves, wide left (two thirds and one), thirds and quarters. Drop it on a spot and it goes there, on the workspace it is on. Then the next spot offers your other windows, from any workspace of this screen and the minimized ones too.
+
+| While a spot is offered | |
+|---|---|
+| Click a window, or arrows and Enter | put it there, and go on to the next spot |
+| Type | only windows that match |
+| Esc, or a click beside them | leave it at that. Other windows of that workspace take the spots that are left, one each. With none, they stay empty |
+
+With every spot filled, windows of that workspace that got none move together to the first free one. A spot stays empty until a window opens on that workspace, or leaves it.
+
+These are ordinary tiles, so you can resize and move them as always.
 
 ### Alt + Tab
 
@@ -84,6 +99,9 @@ Minimized windows come last, and come back to the workspace you are on.
 - Minimized windows are the ones Omarchy minimizes with `Super + M`, so its dock has the same ones.
 - `Super + W` and `Super + Shift +` a number are whatever keys do that for you. In the overview they need the Hyprland plugin.
 - Dropping a window on a certain side of a tile is for the dwindle layout, and needs the Hyprland plugin. Without it the window goes wherever Hyprland puts it.
+- Snap layouts are for the dwindle layout too, and need the Hyprland plugin. On a workspace where Omarchy floats every window, they do not come up.
+- With three of the four quarters filled, the window next to the empty one takes its room. Tiles can leave room along the edges, but not in a corner.
+- Without `preserve_split`, which Omarchy sets, Hyprland cuts tiles its own way. Then only the layouts come up that agree with it on your screen.
 - `Super` + drag works too, the way it does on the desktop. That also needs the Hyprland plugin.
 - It opens on the screen in use and shows that screen's workspaces.
 - Small pinned windows, such as a dictation bubble, are not among those `Alt + Tab` goes through.
@@ -105,7 +123,9 @@ omarchy plugin remove itskaitou.liftoff
 ```bash
 node --test tests/lib.test.mjs
 lua tests/tab.test.lua
+lua tests/snap.test.lua
 tests/view.test.sh
+tests/overview.test.sh
 cmake -S native -B build && cmake --build build && ctest --test-dir build
 ```
 

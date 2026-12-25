@@ -8,6 +8,7 @@ import qs.Commons as Commons
 import qs.Ui
 import "lib/Layout.js" as Layout
 import "lib/Motion.js" as Motion
+import "lib/Snap.js" as Snap
 import "fathom/src" as Fathom
 
 // p runs from 0, the desktop, to 1, the overview. Fingers or a spring move it,
@@ -47,7 +48,9 @@ Item {
   readonly property var ids: snap ? snap.ids : []
   // Never quite zero, so names and icons load with that first drawing, not
   // halfway up.
-  readonly property real labels: Math.max(0.002, Math.min(1, (p - 0.6) / 0.4))
+  readonly property real labels: Math.max(0.002, Math.min(1, (p - 0.6) / 0.4) * plain)
+  property real plain: assist ? 0 : 1 // none of it while the rest of a snap layout is filled
+  Behavior on plain { NumberAnimation { duration: Style.duration(110); easing.type: Easing.OutCubic } }
   readonly property int big: prefs.view === "strip" ? look : cur
 
   readonly property var keys: ["x", "y", "k", "nw", "nh", "o"]
@@ -134,6 +137,7 @@ Item {
     }, from)
     if (closing && !win(closing)) closing = ""
     flingOver()
+    if (assist) tend()
   }
   Connections {
     target: root.desktop
@@ -174,12 +178,12 @@ Item {
   }
   // Brings a workspace chosen with the keyboard into sight.
   function reveal(ws) {
-    if (!wide || ids.indexOf(ws) === -1) return
+    if (!wide || assist || ids.indexOf(ws) === -1) return
     var R = gridOf(), x = Layout.spot(R, Math.max(0, ids.indexOf(ws))).c * R.step
     if (x < pan || x + R.w > pan + R.view) { panStop(); rebase(function() { pan = Math.max(0, Math.min(R.max, x < pan ? x : x + R.w - R.view)) }) }
   }
   function scroll(dx, dy, fingers) {
-    if (!wide || target !== 1 || swiping || prefsOpen) return
+    if (!wide || assist || target !== 1 || swiping || prefsOpen) return
     var R = gridOf(), by = -(Math.abs(dx) >= Math.abs(dy) ? dx : dy), now = Date.now()
     if (!by || !R.max) return
     if (!fingers) {
@@ -239,6 +243,7 @@ Item {
 
   function place(at) {
     var out = layout(at, wins)
+    if (assist) return stage(out)
     var q = risen ? out["p" + risen] : null
     if (q) {
       // Towards you by a few px, whatever its size.
@@ -436,9 +441,13 @@ Item {
       s = Motion.spring(held.k - held.want, held.vk, 38, dt)
       held.k = held.want + s[0]; held.vk = s[1]
       if (Math.abs(s[0]) > 0.0005) busy = true
-      s = still ? [0, 0] : Motion.spring(held.dock - (held.rail ? 1 : 0), held.vd, 38, dt)
-      held.dock = (held.rail ? 1 : 0) + s[0]; held.vd = s[1]
+      var docked = held.rail || held.snap ? 1 : 0, low = held.snap ? shelf.y + shelf.h - rail.y - rail.h : 0
+      s = still ? [0, 0] : Motion.spring(held.dock - docked, held.vd, 38, dt)
+      held.dock = docked + s[0]; held.vd = s[1]
       if (Math.abs(s[0]) > 0.002) busy = true
+      s = still ? [0, 0] : Motion.spring(held.down - low, held.vl, 38, dt)
+      held.down = low + s[0]; held.vl = s[1]
+      if (Math.abs(s[0]) > 0.3) busy = true
     }
     if (ringOff) {
       var on = false
@@ -480,7 +489,7 @@ Item {
     snap = s; cur = s.cur; look = s.cur
     pan = middle(cur); panStop()
     query = ""; ring = false; prefsOpen = false; held = null; dropped = null; swapped = null; going = null; off = {}; ringOff = null
-    superDown = false; clearing = 0; closing = ""; closedAt = null; flung = null; spent = null; risen = 0; gap = null; slotWas = null; sent = {}
+    superDown = false; clearing = 0; closing = ""; closedAt = null; flung = null; spent = null; risen = 0; gap = null; slotWas = null; sent = {}; assist = null
     names()
     sel = favourite(cur)
     revealed = false
@@ -512,7 +521,7 @@ Item {
     if (timing) console.info("liftoff timing:", marks.join(", "), "| frames", frames, "slow", slow, "worst", Math.round(worst * 1000))
     shown = false; revealed = false; revealLate.stop()
     if (chosen && !chosen.id && target === 0) desktop.dropFocus()
-    flung = null; fingersGone.stop(); going = null; again.stop(); risen = 0; gap = null; slotWas = null
+    flung = null; fingersGone.stop(); going = null; again.stop(); risen = 0; gap = null; slotWas = null; assist = null
     held = null; dropped = null; prefsOpen = false
     if (desktop) desktop.watching = false
     prepare()
@@ -540,6 +549,7 @@ Item {
   function close() { if (shown) leave() }
   function toggle() { if (target === 1) leave(); else open() }
   function leave(speed) {
+    if (assist) { settled(); return }
     cancelDrag()
     query = ""; ring = false; prefsOpen = false
     if (look !== cur) rebase(function() { look = cur })
@@ -589,7 +599,7 @@ Item {
     cancelDrag()
     // Switch underneath straight away, so the desktop is ready when we land.
     send({ ws: ws, id: id || "", from: snap.cur, tries: 0 })
-    rebase(function() { cur = ws; look = ws; if (id) { sel = id; raise(id) } })
+    rebase(function() { assist = null; cur = ws; look = ws; if (id) { sel = id; raise(id) } })
     query = ""; ring = false; prefsOpen = false
     land()
   }
@@ -611,7 +621,7 @@ Item {
     if (ids.indexOf(n) === -1 && Math.floor((n - 1) / 10) !== Math.floor((cur - 1) / 10)) { if (n < 9000) leave(); return } // on another monitor
     goTo(n)
   }
-  function pick(id) { var w = win(id); if (w && w.ws === Layout.DOWN) bringBack(w); else if (w) jump(w.ws, id) }
+  function pick(id) { var w = win(id); if (assist) give(id); else if (w && w.ws === Layout.DOWN) bringBack(w); else if (w) jump(w.ws, id) }
   // It lands on top of the others there, as it will be on the desktop.
   function raise(id, more) { snap = Object.assign({}, snap, { wins: wins.map(function(w) { return w.id === id ? Object.assign({}, w, { order: -1 }, more) : w }) }) }
   // A minimized window comes back to the workspace you are on, as it does from the dock.
@@ -659,6 +669,7 @@ Item {
   function stepAside(now) {
     chosen = null; going = null; again.stop(); sent = {}
     if (!shown || swiping) return
+    if (assist) rebase(function() { assist = null })
     if (target === 1) leave()
     if (now) { p = 0; vel = 0; tick.stop(); hide() }
   }
@@ -695,6 +706,7 @@ Item {
 
   function swipeBegin() {
     if (held) return
+    if (assist) { settled(); return }
     coasted = false; speed = 0; stamp = 0; back = 0
     if (prefs.swipe === "snap") { pull = 0; swiping = false; snapping = true; return }
     snapping = false
@@ -776,27 +788,29 @@ Item {
   function preview(ws) { rebase(function() { look = ws }); sel = favourite(ws); ringOff = null; ringMoved() }
   function arrow(dx, dy) {
     var at = ring ? win(sel) : null
-    if (prefs.view === "strip" && dx && !(at && at.ws === Layout.DOWN)) {
+    if (prefs.view === "strip" && !assist && dx && !(at && at.ws === Layout.DOWN)) {
       var n = ids[ids.indexOf(look) + dx]
       if (n !== undefined) { preview(n); ring = true }
       return
     }
     if (!ring && sel) { select(sel); return }
     var r = {}
-    wins.forEach(function(w) { if (hit(w) || w.id === sel) r[w.id] = raw["w" + w.id] })
+    wins.forEach(function(w) { if ((hit(w) && offered(w)) || w.id === sel) r[w.id] = raw["w" + w.id] })
     if (!sel) { for (var first in r) { select(first); return } return }
     var to = Layout.nearest(r, sel, dx, dy)
     if (to) { select(to); reveal(win(to).ws) }
   }
+  // Can this one be chosen? Filling the rest of a snap layout, not one that has its spot.
+  function offered(w) { return !assist || assist.who.indexOf(w.id) === -1 }
   function search(text) {
     query = text
     if (!text) return
     var w = win(sel)
-    if (!(ring && w && hit(w))) { w = null; for (var i = 0; i < wins.length && !w; i++) if (hit(wins[i])) w = wins[i] }
+    if (!(ring && w && hit(w))) { w = null; for (var i = 0; i < wins.length && !w; i++) if (hit(wins[i]) && offered(wins[i])) w = wins[i] }
     if (w) turnTo(w)
   }
   function turnTo(w) {
-    if (prefs.view === "strip" && look !== w.ws && w.ws !== Layout.DOWN) preview(w.ws)
+    if (prefs.view === "strip" && !assist && look !== w.ws && w.ws !== Layout.DOWN) preview(w.ws)
     select(w.id)
     reveal(w.ws)
   }
@@ -813,14 +827,14 @@ Item {
       return
     }
     if (target !== 1 || held) return
-    if (k === Qt.Key_Return || k === Qt.Key_Enter) { var w = win(sel); if (w && hit(w)) pick(sel); else if (!query) jump(look) }
+    if (k === Qt.Key_Return || k === Qt.Key_Enter) { var w = win(sel); if (w && hit(w) && offered(w)) pick(sel); else if (!query && !assist) jump(look) }
     else if (k === Qt.Key_Left) arrow(-1, 0)
     else if (k === Qt.Key_Right) arrow(1, 0)
     else if (k === Qt.Key_Up) arrow(0, -1)
     else if (k === Qt.Key_Down) arrow(0, 1)
     else if (k === Qt.Key_Backspace) search(query.slice(0, -1))
-    else if (!query && text === ",") prefsOpen = !prefsOpen
-    else if (!query && /^[0-9]$/.test(text)) {
+    else if (!query && !assist && text === ",") prefsOpen = !prefsOpen
+    else if (!query && !assist && /^[0-9]$/.test(text)) {
       var slot = Number(text) || 10
       var to = Math.floor((snap.cur - 1) / 10) * 10 + slot
       if (!desktop.elsewhere(to)) goTo(to)
@@ -862,7 +876,7 @@ Item {
   // Pointing at that strip, a title bar comes up out of the workspace: drag it by
   // that, or close everything on it.
   readonly property int gripped: {
-    if (target !== 1 || p < 0.6 || held || prefsOpen || !pointer.containsMouse) return 0
+    if (target !== 1 || p < 0.6 || held || prefsOpen || assist || !pointer.containsMouse) return 0
     var x = pointer.mouseX, y = pointer.mouseY
     return spent && Math.hypot(x - spent.x, y - spent.y) < 8 ? 0 : headAt(x, y)
   }
@@ -893,7 +907,7 @@ Item {
   property string closing: ""
   property var closedAt: null
   function toClose() {
-    if (target !== 1 || p < 0.6 || swiping || held || dropped || swapped || prefsOpen) return null
+    if (target !== 1 || p < 0.6 || swiping || held || dropped || swapped || prefsOpen || assist) return null
     if (ring && win(sel) && !closedAt) return win(sel)
     var x = pointer.mouseX, y = pointer.mouseY, w = pointer.containsMouse ? windowAt(x, y) : null
     // Pressed again without moving, it goes on in that workspace, never in another
@@ -942,7 +956,7 @@ Item {
     if (now - fingerAt > 150) { axis = ""; axisX = 0; axisY = 0 }
     if (ended) { letGo(); panLetGo(now - fingerAt > 90 ? 0 : panVel); axis = ""; axisX = 0; axisY = 0; fingerAt = 0; return }
     fingerAt = now
-    if (target !== 1 || p < 0.6 || swiping || held || dropped || swapped || prefsOpen) return
+    if (target !== 1 || p < 0.6 || swiping || held || dropped || swapped || prefsOpen || assist) return
     if (axis === "") {
       axisX += dx; axisY += dy
       if (Math.hypot(axisX, axisY) < 5) return
@@ -1015,6 +1029,12 @@ Item {
     if (prefsOpen) { prefsOpen = false; return }
     // The second half of a double click on a close button is not about what came after.
     if (spent && Date.now() - spent.t < 700 && Math.hypot(x - spent.x, y - spent.y) < 8) return
+    if (assist) {
+      var pick = offerAt(x, y)
+      held = { none: true, give: pick ? pick.id : "", dead: !pick && windowAt(x, y) !== null, sx: x, sy: y }
+      pressed = held.give
+      return
+    }
     if (railHot) { held = { none: true, go: railHot, sx: x, sy: y }; return }
     if (cellAt(x, y)) { held = { none: true, dead: true, sx: x, sy: y }; return } // not ours to go to
     if (gripped && onClose(gripped, x, y)) { held = { none: true, close: gripped, sx: x, sy: y }; return }
@@ -1025,7 +1045,7 @@ Item {
     held = {
       id: w ? w.id : "", ws: ws, from: w ? w.ws : ws, sx: x, sy: y, x: x, y: y, moved: false, over: 0,
       gx: (x - d.x) / (d.nw * d.k), gy: (y - d.y) / (d.nh * d.k),
-      k: d.k, want: d.k, vk: 0, rail: 0, dock: 0, vd: 0, spot: null, snug: Infinity, nw: d.nw, nh: d.nh, vx: 0, vy: 0, t: Date.now()
+      k: d.k, want: d.k, vk: 0, rail: 0, dock: 0, vd: 0, snap: null, down: 0, vl: 0, spot: null, snug: Infinity, nw: d.nw, nh: d.nh, vx: 0, vy: 0, t: Date.now()
     }
     pressed = held.id
   }
@@ -1036,8 +1056,9 @@ Item {
       var w = windowAt(x, y)
       if (closedAt && Math.hypot(x - closedAt.x, y - closedAt.y) < 8) return
       closedAt = null
+      if (w && !offered(w)) return
       if (w) { if (sel !== w.id || !ring) select(w.id) }
-      else if (ring && !query) ring = false
+      else if (ring && !query && !assist) ring = false
       return
     }
     if (h.none) return
@@ -1066,14 +1087,14 @@ Item {
     return y <= r.y + r.h + (held && held.moved ? 10 : 4) && i >= 0 && i < 10 ? n : 0
   }
   function railAt(x, y) { var n = cellAt(x, y); return n && !desktop.elsewhere(n) ? n : 0 }
-  readonly property int railHot: target === 1 && p > 0.6 && !held && !prefsOpen && pointer.containsMouse ? railAt(pointer.mouseX, pointer.mouseY) : 0
+  readonly property int railHot: target === 1 && p > 0.6 && !held && !prefsOpen && !assist && pointer.containsMouse ? railAt(pointer.mouseX, pointer.mouseY) : 0
   function cellOf(n) {
     var r = rail, a = snap.area
     return { x: r.x + (n - r.base - 1) * (r.w + r.gap), y: r.y, k: r.w / a.w, nw: a.w, nh: a.h, o: 0 }
   }
   // What is held never covers the numbers: nearing them it gets smaller, and it
   // stops just below them.
-  function under(h) { return rail.y + rail.h + 4 + (h.ws ? headH + 4 : 8) }
+  function under(h) { return rail.y + rail.h + 4 + h.down + (h.ws ? headH + 4 : 8) }
   function least(h) { return Math.min(scaleOf(h.from), Style.space(190) / h.nw) }
   // Out of the row, a window is as large as on the workspace in front.
   function scaleOf(ws) { return (raw["p" + ws] || raw["p" + big]).k }
@@ -1103,8 +1124,9 @@ Item {
   function atRow(y) { return y >= (raw.row.o ? raw.row.y - headH : snap.area.y + snap.area.h - Layout.FOOT) }
   function retarget(h, x, y) {
     h.rail = railAt(x, y)
-    if (h.rail) h.spot = null
-    if (h.rail) {
+    h.snap = snapAt(h, x, y)
+    if (h.rail || h.snap) {
+      h.spot = null
       openGap(null)
       h.over = ids.indexOf(h.rail) === -1 ? 0 : h.rail
       h.want = Math.min(least(h), h.snug)
@@ -1149,7 +1171,8 @@ Item {
     if (h.none) {
       if (Math.hypot(x - h.sx, y - h.sy) > 12) return
       if (h.dead) return
-      if (h.go) { if (railAt(x, y) === h.go) goTo(h.go) }
+      if (h.give !== undefined) { if (!h.give) settled(); else if (inside(box("w" + h.give), x, y)) give(h.give) }
+      else if (h.go) { if (railAt(x, y) === h.go) goTo(h.go) }
       else if (h.close) { if (onClose(h.close, x, y)) clearOne(h.close) }
       else if (atPlus(x, y)) fresh()
       else leave()
@@ -1167,6 +1190,7 @@ Item {
       return
     }
     var at = resting(h), to = h.over
+    if (h.snap) { snapTo(h, at); return }
     if (h.rail && !to) { insert(h, null, at, h.rail); return }
     if (to === -1 && gap) { insert(h, gap, at); return }
     if (to === Layout.DOWN && h.from !== to) { minimize(h.id, at); return }
@@ -1273,6 +1297,113 @@ Item {
     var f = {}
     f["w" + h.id] = resting(h)
     rebase(function() { gap = null }, f)
+  }
+
+  // ---- snap layouts
+  // Near the numbers something held brings up the layouts there are, see lib/Snap.js. Let go
+  // on a spot of one, it goes there on the workspace it is on, and the others are offered for
+  // the spots that are left. Hyprland follows every step, so it can be left at any of them.
+  readonly property var shelf: {
+    var a = snap ? snap.area : { x: 0, y: 0, w: 1, h: 1 }, pad = Style.space(12), g = Style.space(16), n = Math.max(1, layouts.length)
+    var w = Math.min(Style.space(104), (a.w - 40 - 2 * pad - (n - 1) * g) / n), W = n * w + (n - 1) * g + 2 * pad
+    return { x: a.x + (a.w - W) / 2, y: rail.y + rail.h + Style.space(14), w: W, h: w * 0.58 + Style.space(20) + 2 * pad, tw: w, th: w * 0.58, pad: pad, gap: g }
+  }
+  property var layouts: []     // on that shelf
+  readonly property bool shelved: held !== null && held.moved === true && held.shelf === true
+  // A minimized window has no workspace, so it comes to the one you are on.
+  function homeOf(h) { return h.from === Layout.DOWN ? cur : h.from }
+  // Which spot of which layout x, y is at. In reach the shelf comes up, and it stays until the
+  // pointer is below it again: what is there otherwise has to be in reach too.
+  function snapAt(h, x, y) {
+    if (h.ws) return null
+    if (h.shelf === undefined) {
+      var any = desktop.snaps(homeOf(h)), fits = Snap.LAYOUTS.filter(function(l) { return any === "any" || (any && Snap.holds(l, snap.area)) })
+      if (fits.length) layouts = fits
+      h.shelf = fits.length ? false : null
+    }
+    if (h.shelf === null) return null
+    var s = shelf
+    h.shelf = y < (h.shelf ? s.y + s.h + 12 : rail.y + rail.h + (prefs.view === "strip" ? 10 : Style.space(34)))
+    if (!h.shelf || h.rail || !inside(s, x, y)) return null
+    var i = Math.max(0, Math.min(layouts.length - 1, Math.floor((x - s.x - s.pad + s.gap / 2) / (s.tw + s.gap))))
+    return { layout: layouts[i], spot: Snap.at(layouts[i], (x - s.x - s.pad - i * (s.tw + s.gap)) / s.tw, (y - s.y - s.pad) / s.th) }
+  }
+
+  // While its spots are filled: { ws, layout, who: the window in each or "", next: the spot to
+  // fill or -1, first: the window it began with }
+  property var assist: null
+  readonly property int gapsOut: 2 * Style.gapsOut // Style has half of what Hyprland has
+  function snapTo(h, at) {
+    var l = h.snap.layout
+    if (!win(h.id)) return
+    assist = { ws: homeOf(h), layout: l, who: Snap.spots(l).map(function() { return "" }), next: h.snap.spot, first: h.id }
+    give(h.id, at)
+  }
+  // The windows to choose from: those of the workspace first, minimized ones last.
+  function offers() {
+    var rank = function(w) { return w.ws === assist.ws ? 0 : w.ws === Layout.DOWN ? 2 : 1 }
+    return wins.filter(offered).sort(function(a, b) { return rank(a) - rank(b) || a.order - b.order })
+  }
+  function offerAt(x, y) { var w = windowAt(x, y); return w && offered(w) ? w : null }
+  // Those of the workspace that have a tile there and no spot yet.
+  function others() { return on(assist.ws).filter(function(w) { return !w.floating && offered(w) }) }
+  function give(id, from) {
+    var w = win(id), d = disp["w" + id], at = from || (d ? { x: d.x, y: d.y, k: d.k, nw: d.nw, nh: d.nh, o: 1 } : null)
+    if (!w || !at || assist.next < 0 || dropped || swapped) return
+    var who = assist.who.slice(), ws = assist.ws
+    who[assist.next] = id
+    var a = Object.assign({}, assist, { who: who, next: Snap.next(assist.layout, who) })
+    rebase(function() { gap = null; slotWas = null; risen = 0; query = ""; assist = a })
+    // With every spot taken there is no room for the others there: they move out, together.
+    var rest = others().map(function(o) { return o.id }), to = a.next < 0 && rest.length ? desktop.freeWorkspace(ws) : 0
+    var plan = Snap.arrange(a.layout, who, to ? [] : rest, snap.area)
+    if (w.ws !== ws) sent[ws] = true
+    if (to) sent[to] = true
+    // Where it is already, there is no change to wait for.
+    var be = Snap.box(plan.at[id], { x: 0, y: 0, w: snap.area.w, h: snap.area.h }, gapsOut), same = Math.max(Math.abs(be.x - w.x), Math.abs(be.y - w.y), Math.abs(be.w - w.w), Math.abs(be.h - w.h)) < 24
+    dropped = { id: id, ws: ws, at: at, was: w.ws === ws && !same ? w : null }
+    dropGiveUp.restart()
+    desktop.arrange(ws, snap.area, plan, to ? rest : [], to) // it says when that is done
+    tend()
+    compose()
+  }
+  // Goes on to the next spot, for as long as there is one and a window for it.
+  function tend() {
+    var who = assist.who.map(function(id) { return win(id) ? id : "" }), l = offers()
+    if (who.join() !== assist.who.join()) rebase(function() { assist = Object.assign({}, assist, { who: who, next: Snap.next(assist.layout, who) }) })
+    if (assist.next < 0 || !l.length || !who.some(Boolean)) { if (!dropped) settled(); return }
+    if (!win(sel) || !offered(win(sel))) { sel = l[0].id; ring = true; ringOff = null; ringMoved() }
+  }
+  // Everything is where it belongs, and where the desktop has it. So that is simply there again.
+  function settled() {
+    var a = assist, id = win(a.first) ? a.first : favourite(a.ws)
+    held = null; pressed = ""
+    going = null
+    send({ ws: a.ws, id: id, from: snap.cur, tries: 0 })
+    rebase(function() { assist = null; cur = a.ws; look = a.ws; sel = id; if (id) raise(id); pan = middle(cur); panStop(); p = 0; vel = 0 })
+    // The rest has no part in that: it does not fly off first.
+    for (var k in off) if (k !== "p" + a.ws && !on(a.ws).some(function(w) { return k === "w" + w.id })) delete off[k]
+    query = ""; ring = false; prefsOpen = false
+    compose()
+    aim(0)
+  }
+  // The workspace is as large as life meanwhile. What has its spot is where it is on the
+  // desktop, and the others stand in the spot that is next.
+  function stage(out) {
+    var f = snap.area, l = assist.next < 0 ? [] : offers(), S = {}
+    for (var k in out) out[k] = Object.assign({}, out[k], { o: 0 })
+    out.slot = { x: 0, y: 0, k: 1, nw: 0, nh: 0, o: 0 }
+    out["p" + assist.ws] = { x: f.x, y: f.y, k: 1, nw: f.w, nh: f.h, o: 1 }
+    if (l.length) {
+      var b = Snap.box(Snap.spots(assist.layout)[assist.next], f, gapsOut), pad = Math.min(24, b.w * 0.06)
+      S = Layout.spread({ ids: [0], area: b, wins: l.map(function(w, i) { return { id: w.id, ws: 0, x: i, y: 0, w: w.w, h: w.h } }) },
+        { x: b.x + pad, y: b.y + 56, w: b.w - 2 * pad, h: b.h - 104 })
+    }
+    wins.forEach(function(w) {
+      var t = S[w.id] || (offered(w) ? null : { x: f.x + w.x, y: f.y + w.y, k: 1 })
+      if (t) out["w" + w.id] = { x: t.x, y: t.y, k: t.k, nw: w.w, nh: w.h, o: 1 }
+    })
+    return out
   }
 
   function iconFor(cls) {
@@ -1457,7 +1588,7 @@ Item {
             readonly property bool carried: w !== null && root.carrying(w.ws)
             pressed: root.pressed === modelData
             live: root.shown && root.revealed && !(root.desktop && root.desktop.parting[modelData])
-            dimmed: w !== null && ((w.ws === root.clearing && !root.flung) || w.id === root.closing || (root.query !== "" && !root.hit(w)))
+            dimmed: w !== null && ((w.ws === root.clearing && !root.flung) || w.id === root.closing || (root.query !== "" && !root.hit(w) && root.offered(w)))
             lineWidth: root.desktop ? root.desktop.borderSize : 2
             // On the desktop the focused window has the accent border; as the
             // overview opens that hands over to the selection.
@@ -1629,16 +1760,16 @@ Item {
             required property string modelData
             readonly property var w: root.win(modelData)
             readonly property var b: root.box("w" + modelData)
-            readonly property bool below: root.prefs.view === "spread" && w !== null && w.ws !== Layout.DOWN
+            readonly property bool below: w !== null && (root.assist !== null || (root.prefs.view === "spread" && w.ws !== Layout.DOWN))
             readonly property bool up: root.held !== null && root.held.moved === true && root.held.id === modelData
             z: up ? 810 : w && root.carrying(w.ws) ? 806 : (w && w.ws === root.big ? 345 : 340) + (selected ? 1 : 0)
             name: root.titles[modelData] || ""
-            number: below && w ? Commons.I18n.formatNumber((w.ws - 1) % 10 + 1) : ""
+            number: below && w && w.ws > 0 ? Commons.I18n.formatNumber((w.ws - 1) % 10 + 1) : ""
             icon: w ? root.iconFor(w.cls) : ""
             selected: root.ring && root.sel === modelData
             room: Math.max(0, Math.round(b.w - (below ? 0 : 10)))
             visible: opacity > 0 && room >= 60
-            opacity: root.labels * b.o * (root.query !== "" && w !== null && !root.hit(w) ? 0.14 : 1)
+            opacity: (root.assist ? (w && root.offered(w) ? 1 : 0) : root.labels) * b.o * (root.query !== "" && w !== null && !root.hit(w) ? 0.14 : 1)
             x: Math.round(b.x + (b.w - width) / 2)
             y: Math.round(below ? b.y + b.h + 6 : b.y + b.h - height - 6)
           }
@@ -1652,7 +1783,7 @@ Item {
           // Windows sliding under a resting pointer are not a choice.
           property real lx: -1
           property real ly: -1
-          cursorShape: root.held && root.held.moved ? Qt.ClosedHandCursor : root.closeHot || root.railHot ? Qt.PointingHandCursor : root.gripped ? Qt.OpenHandCursor : root.target === 1 && containsMouse && (root.windowAt(mouseX, mouseY) || root.workspaceAt(mouseX, mouseY)) ? Qt.PointingHandCursor : Qt.ArrowCursor
+          cursorShape: root.held && root.held.moved ? Qt.ClosedHandCursor : root.assist ? (root.offerAt(mouseX, mouseY) ? Qt.PointingHandCursor : Qt.ArrowCursor) : root.closeHot || root.railHot ? Qt.PointingHandCursor : root.gripped ? Qt.OpenHandCursor : root.target === 1 && containsMouse && (root.windowAt(mouseX, mouseY) || root.workspaceAt(mouseX, mouseY)) ? Qt.PointingHandCursor : Qt.ArrowCursor
           onPressed: function(m) { root.panStop(); root.press(m.x, m.y) }
           onWheel: function(e) {
             // Qt rounds a finger's small steps to 0 px, but not in angleDelta,
@@ -1752,6 +1883,98 @@ Item {
         }
 
         Rectangle {
+          // The layouts to choose from. Above what is held, as the numbers are.
+          id: shelfBox
+          readonly property var r: root.shelf
+          readonly property var aimed: root.held && root.held.snap || null
+          z: 814
+          x: r.x; y: r.y - 8 * (1 - opacity)
+          width: r.w; height: r.h
+          opacity: root.shelved ? 1 : 0
+          visible: opacity > 0
+          Behavior on opacity { NumberAnimation { duration: Style.duration(root.shelved ? 90 : 60); easing.type: Easing.OutCubic } }
+          radius: Style.cornerRadius
+          color: Qt.alpha(Commons.Color.background, 0.94)
+          border.width: 1
+          border.color: Qt.alpha(Commons.Color.foreground, 0.18)
+          RectangularShadow { anchors.fill: parent; z: -1; blur: 18; offset.y: 4; color: Qt.rgba(0, 0, 0, 0.16) }
+          Repeater {
+            model: root.layouts
+            Item {
+              id: choice
+              required property var modelData
+              required property int index
+              readonly property bool hot: shelfBox.aimed !== null && shelfBox.aimed.layout.name === modelData.name
+              x: shelfBox.r.pad + index * (shelfBox.r.tw + shelfBox.r.gap); y: shelfBox.r.pad
+              width: shelfBox.r.tw; height: shelfBox.r.th
+              Repeater {
+                model: Snap.spots(choice.modelData)
+                Rectangle {
+                  required property var modelData
+                  required property int index
+                  readonly property bool hot: choice.hot && shelfBox.aimed.spot === index
+                  x: modelData.x * choice.width + 1.5; y: modelData.y * choice.height + 1.5
+                  width: modelData.w * choice.width - 3; height: modelData.h * choice.height - 3
+                  radius: Math.min(Style.cornerRadius, 3)
+                  color: hot ? Commons.Color.accent : Qt.alpha(Commons.Color.foreground, choice.hot ? 0.2 : 0.1)
+                  border.width: 1
+                  border.color: hot ? Commons.Color.accent : Qt.alpha(Commons.Color.foreground, 0.35)
+                }
+              }
+              Text {
+                anchors { top: parent.bottom; topMargin: Style.space(5); horizontalCenter: parent.horizontalCenter }
+                width: parent.width + shelfBox.r.gap - 4
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: strings.t("snap." + choice.modelData.name)
+                color: Qt.alpha(Commons.Color.foreground, choice.hot ? 1 : 0.7)
+                font { family: Style.font.family; pixelSize: Style.font.bodySmall }
+              }
+            }
+          }
+        }
+
+        Repeater {
+          // the spots of that layout that are still to be filled
+          model: root.assist ? Snap.spots(root.assist.layout) : []
+          Rectangle {
+            id: room
+            required property var modelData
+            required property int index
+            readonly property bool next: root.assist !== null && root.assist.next === index
+            readonly property var b: Snap.box(modelData, panel.area, root.gapsOut)
+            z: 90
+            x: b.x; y: b.y; width: b.w; height: b.h
+            visible: root.assist !== null && !root.assist.who[index] && root.assist.next >= 0
+            radius: Style.cornerRadius
+            color: Qt.alpha(Commons.Color.background, next ? 0.72 : 0.3)
+            border.width: next ? 2 : 1
+            border.color: next ? Commons.Color.accent : Qt.alpha(Commons.Color.foreground, 0.4)
+            Text {
+              visible: room.next
+              anchors { top: parent.top; topMargin: 20; horizontalCenter: parent.horizontalCenter }
+              width: Math.min(implicitWidth, parent.width - 24)
+              elide: Text.ElideRight
+              textFormat: Text.PlainText
+              text: strings.t("snap.pick")
+              color: Commons.Color.foreground
+              font { family: Style.font.family; pixelSize: Style.font.title; bold: true }
+            }
+            Text {
+              visible: room.next
+              anchors { bottom: parent.bottom; bottomMargin: 18; horizontalCenter: parent.horizontalCenter }
+              width: Math.min(implicitWidth, parent.width - 24)
+              elide: Text.ElideRight
+              textFormat: Text.PlainText
+              text: strings.t(root.assist && root.others().length ? "snap.others" : "snap.empty")
+              color: Qt.alpha(Commons.Color.foreground, 0.7)
+              font { family: Style.font.family; pixelSize: Style.font.body }
+            }
+          }
+        }
+
+        Rectangle {
           // where the row will be, for the first one
           id: rowPlace
           readonly property bool wanted: root.lowering && !root.on(Layout.DOWN).length
@@ -1783,7 +2006,7 @@ Item {
           y: panel.area.y + panel.area.h - height - 18
           width: Style.space(340)
           height: Style.space(42)
-          opacity: root.labels * (1 - rowPlace.opacity)
+          opacity: Math.max(root.labels, root.assist && root.query ? 1 : 0) * (1 - rowPlace.opacity)
           visible: opacity > 0
           radius: Style.cornerRadius
           color: root.query ? Commons.Color.menu.background : "transparent"
@@ -1834,6 +2057,7 @@ Item {
           visible: opacity > 0
           bordered: true
           focusable: false
+          enabled: root.assist === null
           background: Commons.Color.background
           text: strings.t("prefs")
           onClicked: root.prefsOpen = !root.prefsOpen
